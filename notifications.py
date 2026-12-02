@@ -617,25 +617,17 @@ def _build_horoscope_prompt(day_configs: list[dict[str, str]]) -> str:
     return (
         f"Generate daily horoscopes for the following dates and themes:\n{requests_str}\n\n"
         f"For EACH date, provide 3 sections: LANG:uk, LANG:en, LANG:ru. "
-        f"Tone: vivid, witty, warm, natural, and lightly sarcastic. Keep every prediction broadly relatable regardless of age, income, relationship status, housing, or employment. "
-        f"STRICT RULE: You are FORBIDDEN from using standard zodiac clichés. "
-        f"BANNED themes for Leo: kings, thrones, royalty, greatness, crowns, majesty. "
-        f"BANNED themes for Taurus: food, eating, stubbornness. "
-        f"BANNED themes for Pisces: crying, tears, dreams, magic. "
-        f"BANNED themes for Scorpio: revenge, poison, darkness. "
-        f"Treat the supplied daily theme only as a loose mood, not as the subject for all signs; no more than TWO signs may directly use that theme. "
-        f"Distribute the signs across different universal experiences: mood, hesitation, a small choice, a conversation, rest, boundaries, curiosity, patience, a pleasant surprise, noticing something, and changing plans. "
-        f"Never assume the reader has a job, colleagues, salary, rent, bank card, car, romantic partner, children, pets, a particular home, television, subscriptions, special clothing, or any named possession. Avoid brand names, purchases, fabricated financial events, and advice that requires owning something. "
-        f"Every situation must be plausible and easy to recognize in ordinary life. Do not invent random surreal scenes, forced quirky objects, cartoonish coincidences, or absurd actions merely to sound funny. Humor must grow naturally from human behavior. "
-        f"CRITICAL: Do NOT repeat plots, metaphors, openings, punchlines, advice, or sentence structures. Every prediction must feel written specifically for that sign, not like a generic motivational quote. "
-        f"The text for each sign must be exactly ONE compact sentence of 10-16 words, containing a believable prediction and a subtle witty twist. Never exceed 16 words. "
-        f"Address one reader informally in the singular: use «ти» in Ukrainian, 'you' in English, and «ты» in Russian; never use formal «ви/Вы». "
-        f"Vary the grammar: not every line may be advice or an imperative. Across one language block, use the words equivalent to 'today', 'simply/just', and 'instead of' no more than TWO times each. Do not begin more than two lines with the same grammatical pattern. "
-        f"Avoid constructions equivalent to 'forget about', 'instead of doing X, do Y', 'your attempt will end with', and 'allow yourself'. "
-        f"Avoid vague phrases such as trust yourself, listen to your intuition, good things are coming, save your energy, or the universe has a plan. "
-        f"Keep sarcasm playful rather than insulting, cruel, gloomy, or fatalistic. Do not mention illness, death, disasters, or guaranteed financial outcomes. "
+        f"Write warm, grounded daily horoscopes with a light mystical mood. For each sign, start from one recognizable human moment and give the reader a specific thought, choice, or small action. "
+        f"Write one short sentence (roughly 12–22 words). Frame possibilities as possibilities, not guaranteed events. Gentle wit is welcome when natural, but no joke or twist is required. "
+        f"Give the 12 signs distinct situations, openings, and takeaways. Draw on ordinary experiences such as clearing up a misunderstanding, taking a pause, changing a plan, saying no, or picking up an unfinished idea. "
+        f"Use the daily theme as a loose mood; no more than two signs should directly use it. Avoid zodiac stereotypes and interchangeable motivational slogans. "
+        f"Do not predict oddly specific events, invent surreal scenes or coincidences, or assume personal circumstances, a job, a relationship, or possessions. Do not mention illness, death, disasters, or promised financial outcomes. "
+        f"Use natural local phrasing, informal singular «ти» / 'you' / «ты», and neutral gender. Keep the same scenario and takeaway for each sign across all three languages. "
+        f"Good style examples (do not copy): «Якщо розмова зайде в глухий кут, одне просте запитання може зняти напругу». "
+        f"«Коли план зміниться, почни з того, що ще залежить від тебе». "
+        f"Before returning, silently check that all 12 situations are plausible and distinct, and replace any forced joke or vague advice. "
         f"Each language section must contain exactly 12 horoscope lines and no extra introduction or conclusion. "
-        f"Use exactly this format inside each language section: zodiac emoji, localized sign name, space, hyphen, space, the sentence. "
+        f"Use exactly this format inside each language section: localized sign name, space, hyphen, space, the sentence. Do not add emojis, bullets, or markdown. "
         f"Put one empty line between lines. "
         f"Use these exact sign names for each language. "
         f"For LANG:uk use: Овен, Телець, Близнюки, Рак, Лев, Діва, Терези, Скорпіон, Стрілець, Козеріг, Водолій, Риби. "
@@ -644,11 +636,11 @@ def _build_horoscope_prompt(day_configs: list[dict[str, str]]) -> str:
         f"Structure your entire response as a sequence of date blocks:\n\n"
         f"DATE:YYYY-MM-DD\n"
         f"LANG:uk\n"
-        f"♈ Овен - ...\n\n"
+        f"Овен - ...\n\n"
         f"LANG:en\n"
-        f"♈ Aries - ...\n\n"
+        f"Aries - ...\n\n"
         f"LANG:ru\n"
-        f"♈ Овен - ...\n\n"
+        f"Овен - ...\n\n"
         f"(repeat for other dates)"
     )
 
@@ -671,31 +663,45 @@ def _extract_language_block(raw_text: str, lang: str) -> str:
     return remainder[:end].strip()
 
 
+def _format_horoscope_line(lang: str, key: str, forecast: str) -> str:
+    return f"{_ZODIAC_EMOJIS[key]} {_HOROSCOPE_SIGNS[lang][key]} — {forecast}"
+
+
 def _build_language_payload(block: str, lang: str) -> dict[str, str]:
+    signs = _HOROSCOPE_SIGNS[lang]
+    keys_by_name = {name.casefold(): key for key, name in signs.items()}
     if lang == "uk":
-        # Gemini sometimes hallucinates Russian spellings in the Ukrainian text
-        corrections = {
-            "Стрелец": "Стрілець",
-            "Телец": "Телець",
-            "Близнецы": "Близнюки",
-            "Дева": "Діва",
-            "Весы": "Терези",
-            "Козерог": "Козеріг",
-            "Водолей": "Водолій",
-            "Рыбы": "Риби"
-        }
-        for wrong, right in corrections.items():
-            block = block.replace(f" {wrong} -", f" {right} -")
-            block = block.replace(f" {wrong} —", f" {right} —")
+        # Accept occasional Russian spellings in headings, but display Ukrainian names.
+        for key, name in _HOROSCOPE_SIGNS["ru"].items():
+            keys_by_name.setdefault(name.casefold(), key)
 
-    lines = [line.strip() for line in block.splitlines() if line.strip()]
-    full_text = "\n\n".join(lines)
-    payload: dict[str, str] = {"all": full_text}
+    forecasts: dict[str, str] = {}
+    seen_texts: set[str] = set()
+    for raw_line in block.splitlines():
+        line = raw_line.strip()
+        if not line or re.fullmatch(r"```(?:[a-zA-Z]+)?", line):
+            continue
+        line = re.sub(r"^(?:[♈-♓][\ufe0e\ufe0f]?\s*)+", "", line)
+        match = re.fullmatch(r"([^:–—-]+?)\s*[-–—:]\s*(.+)", line)
+        if not match:
+            raise ValueError(f"Malformed horoscope line for {lang}")
+        key = keys_by_name.get(match[1].strip().casefold())
+        if key is None:
+            raise ValueError(f"Unknown horoscope sign for {lang}")
+        if key in forecasts:
+            raise ValueError(f"Duplicate horoscope sign {key} for {lang}")
+        forecast = match[2].strip()
+        normalized = " ".join(forecast.casefold().split()).rstrip(".!?…")
+        if not normalized or normalized in seen_texts:
+            raise ValueError(f"Empty or repeated forecast for {lang}/{key}")
+        seen_texts.add(normalized)
+        forecasts[key] = forecast
 
-    for key, name in _HOROSCOPE_SIGNS[lang].items():
-        matched_line = next((line for line in lines if name in line and (" - " in line or " — " in line)), "")
-        payload[key] = matched_line or full_text
+    if missing := signs.keys() - forecasts.keys():
+        raise ValueError(f"Missing horoscope signs for {lang}: {', '.join(sorted(missing))}")
 
+    payload = {key: _format_horoscope_line(lang, key, forecasts[key]) for key in signs}
+    payload["all"] = "\n\n".join(payload.values())
     return payload
 
 def _parse_multilang_horoscope(raw_text: str) -> dict[str, dict[str, str]]:
@@ -786,10 +792,10 @@ def _build_emergency_horoscope_payload(date_key: str) -> dict[str, dict[str, str
         options = templates + punchlines
         language_payload: dict[str, str] = {}
         lines: list[str] = []
-        for index, (sign_key, sign_name) in enumerate(_HOROSCOPE_SIGNS[lang].items()):
+        for index, sign_key in enumerate(_HOROSCOPE_SIGNS[lang]):
             advice = options[(date_seed * 3 + index * 5) % len(options)]
             advice = _informalize_local_horoscope(advice, lang)
-            line = f"{_ZODIAC_EMOJIS[sign_key]} {sign_name} \u2014 {advice}"
+            line = _format_horoscope_line(lang, sign_key, advice)
             language_payload[sign_key] = line
             lines.append(line)
 
