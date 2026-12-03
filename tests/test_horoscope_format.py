@@ -2,7 +2,9 @@ import unittest
 
 from notifications import (
     _build_emergency_horoscope_payload,
+    _build_horoscope_prompt,
     _build_language_payload,
+    _horoscope_topics_for_date,
     _HOROSCOPE_SIGNS,
     _parse_batch_horoscope,
     _ZODIAC_EMOJIS,
@@ -44,6 +46,29 @@ class HoroscopeFormatTests(unittest.TestCase):
         payload = _build_language_payload("\n".join(lines), "uk")
         self.assertEqual(payload["taurus"], "♉ Телець — Test forecast 2.")
         self.assertEqual(payload["cancer"], "♋ Рак — Test forecast 4.")
+
+    def test_topics_are_distinct_and_rotate_across_month_boundary(self):
+        first = _horoscope_topics_for_date("2026-11-30")
+        following = _horoscope_topics_for_date("2026-12-01")
+        self.assertEqual(list(first), list(_HOROSCOPE_SIGNS["en"].values()))
+        self.assertEqual(len(set(first.values())), 12)
+        self.assertTrue(all(first[sign] != following[sign] for sign in first))
+
+    def test_prompt_assigns_each_sign_its_own_topic(self):
+        date = "2026-12-03"
+        prompt = _build_horoscope_prompt([date])
+        self.assertNotIn("THEME:", prompt)
+        for sign, topic in _horoscope_topics_for_date(date).items():
+            self.assertEqual(prompt.count(f"{sign}: {topic}\n"), 1)
+
+    def test_ukrainian_mixed_address_is_corrected_without_changing_other_words(self):
+        lines = model_lines("uk")
+        lines[8] = "Стрілець - Ти можете перепитати, якщо щось прозвучало неясно."
+        payload = _build_language_payload("\n".join(lines), "uk")
+        self.assertEqual(
+            payload["sagittarius"],
+            "♐ Стрілець — Ти можеш перепитати, якщо щось прозвучало неясно.",
+        )
 
     def test_missing_sign_is_not_replaced_with_the_full_horoscope(self):
         lines = model_lines("en")

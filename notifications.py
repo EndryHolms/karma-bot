@@ -188,39 +188,32 @@ _DELIVERY_LOCK_STALE_MINUTES = 15
 _FIRESTORE_TIMEOUT_SECONDS = 30
 _DAILY_JOB_TIMEOUT_SECONDS = 10 * 60
 
-# Список тем для урізноманітнення гороскопів
-_DAILY_THEMES = [
-    "день космічної іронії та побутового абсурду",
-    "день агресивної мотивації від Всесвіту",
-    "день екзистенційної кризи та холодного чаю",
-    "день несподіваних фінансових пророцтв",
-    "день, коли інтуїція працює через раз",
-    "день розбитих ілюзій та нових надій",
-    "день, коли доля грає з вами в гру 'ану вгадай'",
-    "день офісного дзену та паперового хаосу",
-    "день, коли Всесвіт поводиться як токсичний колишній",
-    "день тотального ретрограду всього на світі",
-    "день, коли ваш внутрішній критик пішов у відпустку",
-    "день кармічних боргів та дрібної решти",
-    "день, коли навіть кавомашина натякає на зміни",
-    "день великих планів і дуже маленьких кроків",
-    "день космічного сарказму щодо ваших дедлайнів",
-    "день, коли треба просто плисти за течією, навіть якщо це течія борщу",
-    "день вибору між 'треба' та 'не хочу'",
-    "день, коли зорі шепочуть дурниці",
-    "день зустрічі з власною лінню віч-на-віч",
-    "день, коли кожна дрібниця має прихований зміст (або ні)",
-    "день, коли 'пізніше' настало вже зараз",
-]
+_HOROSCOPE_TOPICS = (
+    "clearing up a misunderstanding",
+    "taking a break before you run out of steam",
+    "adapting when plans change",
+    "setting a boundary kindly",
+    "trying an unfinished creative idea",
+    "choosing what deserves your attention",
+    "accepting a small gesture of help",
+    "forming your own opinion",
+    "learning from a small mistake",
+    "enjoying something familiar",
+    "dealing with impatience",
+    "putting a feeling into words",
+    "making room for curiosity",
+    "leaving a minor disagreement unresolved for now",
+    "changing a routine that no longer serves you",
+    "noticing progress you have overlooked",
+)
 
 
-def _get_daily_theme(date_key: str) -> str:
-    # Вибираємо тему на основі дати (стабільно для одного дня)
-    try:
-        day_val = int(date_key.split("-")[-1])
-        return _DAILY_THEMES[day_val % len(_DAILY_THEMES)]
-    except (IndexError, ValueError):
-        return _DAILY_THEMES[0]
+def _horoscope_topics_for_date(date_key: str) -> dict[str, str]:
+    offset = datetime.fromisoformat(date_key).toordinal() % len(_HOROSCOPE_TOPICS)
+    return {
+        name: _HOROSCOPE_TOPICS[(offset + index) % len(_HOROSCOPE_TOPICS)]
+        for index, name in enumerate(_HOROSCOPE_SIGNS["en"].values())
+    }
 
 
 def _localized(mapping: dict[str, str], lang: str) -> str:
@@ -610,19 +603,23 @@ async def _mark_delivery_error(db: firestore.Client, date_key: str, message: str
     await asyncio.to_thread(_write_sync)
 
 
-def _build_horoscope_prompt(day_configs: list[dict[str, str]]) -> str:
-    # day_configs contains list of {"date": "YYYY-MM-DD", "theme": "...", "label": "DD.MM"}
-    requests_str = "\n".join([f"DATE:{c['date']} | THEME: {c['theme']}" for c in day_configs])
-    
+def _build_horoscope_prompt(date_keys: list[str]) -> str:
+    requests_str = "\n\n".join(
+        f"Date {date_key}:\n"
+        + "\n".join(f"{sign}: {topic}" for sign, topic in _horoscope_topics_for_date(date_key).items())
+        for date_key in date_keys
+    )
+
     return (
-        f"Generate daily horoscopes for the following dates and themes:\n{requests_str}\n\n"
+        f"Generate daily horoscopes using these separate topic assignments for each date:\n{requests_str}\n\n"
         f"For EACH date, provide 3 sections: LANG:uk, LANG:en, LANG:ru. "
         f"Write warm, grounded daily horoscopes with a light mystical mood. For each sign, start from one recognizable human moment and give the reader a specific thought, choice, or small action. "
         f"Write one short sentence (roughly 12–22 words). Frame possibilities as possibilities, not guaranteed events. Gentle wit is welcome when natural, but no joke or twist is required. "
-        f"Give the 12 signs distinct situations, openings, and takeaways. Draw on ordinary experiences such as clearing up a misunderstanding, taking a pause, changing a plan, saying no, or picking up an unfinished idea. "
-        f"Use the daily theme as a loose mood; no more than two signs should directly use it. Avoid zodiac stereotypes and interchangeable motivational slogans. "
+        f"Each sign must follow its own assigned topic in all three languages. Do not reuse another sign's topic or add a shared theme. Vary the settings, sentence openings, and takeaways. "
+        f"Do not turn ordinary situations into metaphors about money, income, or profit. Avoid zodiac stereotypes and interchangeable motivational slogans. "
         f"Do not predict oddly specific events, invent surreal scenes or coincidences, or assume personal circumstances, a job, a relationship, or possessions. Do not mention illness, death, disasters, or promised financial outcomes. "
-        f"Use natural local phrasing, informal singular «ти» / 'you' / «ты», and neutral gender. Keep the same scenario and takeaway for each sign across all three languages. "
+        f"Use natural local phrasing, informal singular «ти» / 'you' / «ты», and neutral gender. Match verbs to the singular pronoun (Ukrainian «ти можеш», never «ти можете») and do not mix formal and informal forms. "
+        f"Keep the same scenario and takeaway for each sign across all three languages. "
         f"Good style examples (do not copy): «Якщо розмова зайде в глухий кут, одне просте запитання може зняти напругу». "
         f"«Коли план зміниться, почни з того, що ще залежить від тебе». "
         f"Before returning, silently check that all 12 situations are plausible and distinct, and replace any forced joke or vague advice. "
@@ -691,6 +688,8 @@ def _build_language_payload(block: str, lang: str) -> dict[str, str]:
         if key in forecasts:
             raise ValueError(f"Duplicate horoscope sign {key} for {lang}")
         forecast = match[2].strip()
+        if lang == "uk":
+            forecast = re.sub(r"\b(ти)\s+можете\b", r"\1 можеш", forecast, flags=re.IGNORECASE)
         normalized = " ".join(forecast.casefold().split()).rstrip(".!?…")
         if not normalized or normalized in seen_texts:
             raise ValueError(f"Empty or repeated forecast for {lang}/{key}")
@@ -872,7 +871,7 @@ async def _get_or_generate_horoscope_payload(
     logging.info("Generating batch horoscopes starting from %s", date_key)
     
     start_dt = datetime.strptime(date_key, "%Y-%m-%d")
-    batch_configs = []
+    batch_dates = []
     for i in range(_HOROSCOPE_BATCH_DAYS):
         target_dt = start_dt + timedelta(days=i)
         t_key = target_dt.strftime("%Y-%m-%d")
@@ -891,12 +890,9 @@ async def _get_or_generate_horoscope_payload(
             if existing:
                 continue
         
-        batch_configs.append({
-            "date": t_key,
-            "theme": _get_daily_theme(t_key)
-        })
+        batch_dates.append(t_key)
 
-    if not batch_configs:
+    if not batch_dates:
         try:
             return await _get_cached_horoscope_payload(db, date_key)
         except Exception as exc:
@@ -911,7 +907,6 @@ async def _get_or_generate_horoscope_payload(
     model_candidates = [tarot_model]
     if fallback_model is not None and fallback_model is not tarot_model:
         model_candidates.append(fallback_model)
-    today_config = next(config for config in batch_configs if config["date"] == date_key)
 
     last_error = ""
     retry_delays = _GENERATION_RETRY_DELAYS
@@ -923,14 +918,14 @@ async def _get_or_generate_horoscope_payload(
             await asyncio.sleep(delay_seconds)
 
         model = model_candidates[min(attempt - 1, len(model_candidates) - 1)]
-        attempt_configs = batch_configs if attempt == 1 else [today_config]
-        prompt = _build_horoscope_prompt(attempt_configs)
+        attempt_dates = batch_dates if attempt == 1 else [date_key]
+        prompt = _build_horoscope_prompt(attempt_dates)
         model_name = getattr(model, "model_name", type(model).__name__)
         logging.info(
             "Horoscope generation attempt=%s model=%s dates=%s",
             attempt,
             model_name,
-            ",".join(config["date"] for config in attempt_configs),
+            ",".join(attempt_dates),
         )
 
         try:
