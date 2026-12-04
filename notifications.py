@@ -612,13 +612,18 @@ async def _mark_delivery_error(db: firestore.Client, date_key: str, message: str
 def _build_horoscope_prompt(date_keys: list[str]) -> str:
     requests_str = "\n\n".join(
         f"DATE:{date_key}\n"
-        + "\n".join(f"{sign}: {topic}" for sign, topic in _horoscope_topics_for_date(date_key).items())
+        + "\n".join(
+            f"{key} ({name}): {topic}"
+            for (key, name), topic in zip(
+                _HOROSCOPE_SIGNS["en"].items(), _horoscope_topics_for_date(date_key).values()
+            )
+        )
         for date_key in date_keys
     )
 
     return (
         f"Generate daily horoscopes using these separate topic assignments for each date:\n{requests_str}\n\n"
-        f"For EACH date, provide 3 sections: LANG:uk, LANG:en, LANG:ru. "
+        f"For each date, provide predictions in Ukrainian (uk), English (en), and Russian (ru). "
         f"Write warm, grounded daily horoscopes with a light mystical mood. For each sign, start from one recognizable human moment and give the reader a specific thought, choice, or small action. "
         f"Write one short sentence (roughly 12–22 words). Frame possibilities as possibilities, not guaranteed events. Gentle wit is welcome when natural, but no joke or twist is required. "
         f"Each sign must follow its own assigned topic in all three languages. Do not reuse another sign's topic or add a shared theme. Vary the settings, sentence openings, and takeaways. "
@@ -629,23 +634,22 @@ def _build_horoscope_prompt(date_keys: list[str]) -> str:
         f"Good style examples (do not copy): «Якщо розмова зайде в глухий кут, одне просте запитання може зняти напругу». "
         f"«Коли план зміниться, почни з того, що ще залежить від тебе». "
         f"Before returning, silently check that all 12 situations are plausible and distinct, and replace any forced joke or vague advice. "
-        f"Each language section must contain exactly 12 horoscope lines and no extra introduction or conclusion. "
-        f"Use exactly this format inside each language section: localized sign name, space, hyphen, space, the sentence. Do not add emojis, bullets, or markdown. "
-        f"Put one empty line between lines. "
-        f"Use these exact sign names for each language. "
-        f"For LANG:uk use: Овен, Телець, Близнюки, Рак, Лев, Діва, Терези, Скорпіон, Стрілець, Козеріг, Водолій, Риби. "
-        f"For LANG:en use: Aries, Taurus, Gemini, Cancer, Leo, Virgo, Libra, Scorpio, Sagittarius, Capricorn, Aquarius, Pisces. "
-        f"For LANG:ru use: Овен, Телец, Близнецы, Рак, Лев, Дева, Весы, Скорпион, Стрелец, Козерог, Водолей, Рыбы. "
-        f"Structure your entire response as a sequence of date blocks:\n\n"
-        f"DATE:YYYY-MM-DD\n"
-        f"LANG:uk\n"
-        f"Овен - ...\n\n"
-        f"LANG:en\n"
-        f"Aries - ...\n\n"
-        f"LANG:ru\n"
-        f"Овен - ...\n\n"
-        f"(repeat for other dates)"
+        f"Return only a JSON object keyed by the requested dates. Within each date, key the objects by language, then by the exact lowercase zodiac IDs shown above. "
+        f"Each value is the forecast sentence only: no sign names, emojis, markup, or extra text."
     )
+
+
+def _horoscope_response_schema(date_keys: list[str]) -> dict[str, Any]:
+    def obj(properties: dict[str, Any]) -> dict[str, Any]:
+        return {"type": "object", "properties": properties, "required": list(properties)}
+
+    return obj({
+        date: obj({
+            lang: obj({key: {"type": "string"} for key in _HOROSCOPE_SIGNS[lang]})
+            for lang in _HOROSCOPE_LANGS
+        })
+        for date in date_keys
+    })
 
 
 def _extract_language_block(raw_text: str, lang: str) -> str:
@@ -661,6 +665,48 @@ def _format_horoscope_line(lang: str, key: str, forecast: str) -> str:
     return f"{_ZODIAC_EMOJIS[key]} {_HOROSCOPE_SIGNS[lang][key]} — {forecast}"
 
 
+def _build_keyed_language_payload(forecasts: dict[str, str], lang: str) -> dict[str, str]:
+    signs = _HOROSCOPE_SIGNS[lang]
+    if missing := signs.keys() - forecasts.keys():
+        raise ValueError(f"Missing horoscope signs for {lang}: {', '.join(sorted(missing))}")
+    if forecasts.keys() - signs.keys():
+        raise ValueError(f"Unexpected horoscope sign keys for {lang}")
+
+    payload = {}
+    seen_texts: set[str] = set()
+    for key in signs:
+        forecast = forecasts[key]
+        if not isinstance(forecast, str):
+            raise ValueError(f"Invalid forecast text for {lang}/{key}")
+        forecast = forecast.strip()
+        if lang == "uk":
+            forecast = re.sub(r"\b(ти)\s+можете\b", r"\1 можеш", forecast, flags=re.IGNORECASE)
+        normalized = " ".join(forecast.casefold().split()).rstrip(".!?…")
+        if not normalized or normalized in seen_texts:
+            raise ValueError(f"Empty or repeated forecast for {lang}/{key}")
+        seen_texts.add(normalized)
+        payload[key] = _format_horoscope_line(lang, key, forecast)
+    payload["all"] = "\n\n".join(payload.values())
+    return payload
+
+
+def _parse_structured_horoscope(raw_text: str, date_keys: list[str]) -> dict[str, dict[str, dict[str, str]]]:
+    raw = json.loads(raw_text)
+    if not isinstance(raw, dict) or raw.keys() != set(date_keys):
+        raise ValueError("Unexpected dates in structured horoscope")
+    results = {}
+    for date, languages in raw.items():
+        if not isinstance(languages, dict) or languages.keys() != set(_HOROSCOPE_LANGS):
+            raise ValueError(f"Missing or unexpected languages for {date}")
+        if any(not isinstance(forecasts, dict) for forecasts in languages.values()):
+            raise ValueError(f"Invalid forecast sections for {date}")
+        results[date] = {
+            lang: _build_keyed_language_payload(languages[lang], lang)
+            for lang in _HOROSCOPE_LANGS
+        }
+    return results
+
+
 def _build_language_payload(block: str, lang: str) -> dict[str, str]:
     signs = _HOROSCOPE_SIGNS[lang]
     keys_by_name = {name.casefold(): key for key, name in signs.items()}
@@ -670,7 +716,6 @@ def _build_language_payload(block: str, lang: str) -> dict[str, str]:
             keys_by_name.setdefault(name.casefold(), key)
 
     forecasts: dict[str, str] = {}
-    seen_texts: set[str] = set()
     for raw_line in block.splitlines():
         line = raw_line.strip()
         if not line or re.fullmatch(r"```(?:[a-zA-Z]+)?", line):
@@ -685,21 +730,8 @@ def _build_language_payload(block: str, lang: str) -> dict[str, str]:
             raise ValueError(f"Unknown horoscope sign for {lang}")
         if key in forecasts:
             raise ValueError(f"Duplicate horoscope sign {key} for {lang}")
-        forecast = match[2].strip()
-        if lang == "uk":
-            forecast = re.sub(r"\b(ти)\s+можете\b", r"\1 можеш", forecast, flags=re.IGNORECASE)
-        normalized = " ".join(forecast.casefold().split()).rstrip(".!?…")
-        if not normalized or normalized in seen_texts:
-            raise ValueError(f"Empty or repeated forecast for {lang}/{key}")
-        seen_texts.add(normalized)
-        forecasts[key] = forecast
-
-    if missing := signs.keys() - forecasts.keys():
-        raise ValueError(f"Missing horoscope signs for {lang}: {', '.join(sorted(missing))}")
-
-    payload = {key: _format_horoscope_line(lang, key, forecasts[key]) for key in signs}
-    payload["all"] = "\n\n".join(payload.values())
-    return payload
+        forecasts[key] = match[2]
+    return _build_keyed_language_payload(forecasts, lang)
 
 def _parse_multilang_horoscope(raw_text: str) -> dict[str, dict[str, str]]:
     payload: dict[str, dict[str, str]] = {}
@@ -927,12 +959,24 @@ async def _get_or_generate_horoscope_payload(
         )
 
         try:
-            response = await generate_content(model, prompt, allow_fallback=False)
+            response = await generate_content(
+                model,
+                prompt,
+                allow_fallback=False,
+                generation_config={
+                    "response_mime_type": "application/json",
+                    "response_schema": _horoscope_response_schema(attempt_dates),
+                },
+            )
             raw_text = getattr(response, "text", "").strip()
             if not raw_text:
                 raise ValueError("Gemini returned empty batch text")
 
-            batch_results = _parse_batch_horoscope(raw_text, requested_dates=attempt_dates)
+            batch_results = (
+                _parse_structured_horoscope(raw_text, attempt_dates)
+                if raw_text.startswith("{")
+                else _parse_batch_horoscope(raw_text, requested_dates=attempt_dates)
+            )
             if not batch_results:
                 raise ValueError("Could not parse any dates from batch")
             if date_key not in batch_results:
@@ -1175,7 +1219,7 @@ async def _prepare_daily_horoscope(
         date_key,
         fallback_model,
         allow_local_fallback=45 <= now.minute < 55,
-        generation_attempt_limit=1,
+        generation_attempt_limit=2 if fallback_model is not None else 1,
     )
     if payload:
         logging.info("HOROSCOPE_PREGENERATION_READY date_key=%s", date_key)
@@ -1222,7 +1266,7 @@ async def regenerate_daily_horoscope(
         date_key,
         fallback_model,
         allow_local_fallback=False,
-        generation_attempt_limit=1,
+        generation_attempt_limit=2 if fallback_model is not None else 1,
         force_regenerate=True,
     )
     if payload:

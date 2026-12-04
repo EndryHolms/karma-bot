@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from notifications import (
@@ -6,8 +7,10 @@ from notifications import (
     _build_horoscope_prompt,
     _build_language_payload,
     _horoscope_topics_for_date,
+    _horoscope_response_schema,
     _HOROSCOPE_SIGNS,
     _parse_batch_horoscope,
+    _parse_structured_horoscope,
     _ZODIAC_EMOJIS,
 )
 
@@ -66,8 +69,27 @@ class HoroscopeFormatTests(unittest.TestCase):
         date = "2026-12-03"
         prompt = _build_horoscope_prompt([date])
         self.assertNotIn("THEME:", prompt)
-        for sign, topic in _horoscope_topics_for_date(date).items():
-            self.assertEqual(prompt.count(f"{sign}: {topic}\n"), 1)
+        topics = _horoscope_topics_for_date(date)
+        for key, sign in _HOROSCOPE_SIGNS["en"].items():
+            self.assertEqual(prompt.count(f"{key} ({sign}): {topics[sign]}\n"), 1)
+
+    def test_structured_response_uses_stable_sign_ids_in_all_languages(self):
+        date = "2026-12-04"
+        forecasts = {
+            lang: {key: f"Forecast {i}." for i, key in enumerate(signs)}
+            for lang, signs in _HOROSCOPE_SIGNS.items()
+        }
+        schema = _horoscope_response_schema([date])
+        self.assertEqual(schema["required"], [date])
+        payload = _parse_structured_horoscope(json.dumps({date: forecasts}), [date])[date]
+        for lang in _HOROSCOPE_SIGNS:
+            self.assert_complete(payload[lang], lang)
+        self.assertEqual(payload["ru"]["cancer"], "♋ Рак — Forecast 3.")
+        with self.assertRaisesRegex(ValueError, "Unexpected dates"):
+            _parse_structured_horoscope(json.dumps({date: forecasts}), ["2026-12-05"])
+        forecasts["ru"]["Рак"] = forecasts["ru"].pop("cancer")
+        with self.assertRaisesRegex(ValueError, "Missing horoscope signs for ru: cancer"):
+            _parse_structured_horoscope(json.dumps({date: forecasts}), [date])
 
     def test_model_headers_accept_spacing_case_and_markdown(self):
         date = "2026-12-04"
