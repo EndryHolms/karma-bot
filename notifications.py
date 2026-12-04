@@ -383,9 +383,15 @@ def build_admin_horoscope_preview(
 ) -> str:
     date_label = datetime.strptime(date_key, "%Y-%m-%d").strftime("%d.%m.%Y")
     horoscope = html.escape(payload.get("uk", {}).get("all", ""))
+    fallback_note = (
+        "⚠️ Це резервний варіант. Можеш спробувати згенерувати інший.\n"
+        if payload == _build_emergency_horoscope_payload(date_key)
+        else ""
+    )
     return (
         "🔎 <b>Попередній перегляд гороскопу</b>\n\n"
         f"Дата: <b>{date_label}</b>\n"
+        f"{fallback_note}"
         "Якщо все гаразд — нічого не натискай, цей варіант піде в розсилку о 09:00. "
         "Замінити його можна до 08:55.\n\n"
         f"🔮 <b>Кармічний гороскоп:</b>\n\n{horoscope}"
@@ -605,7 +611,7 @@ async def _mark_delivery_error(db: firestore.Client, date_key: str, message: str
 
 def _build_horoscope_prompt(date_keys: list[str]) -> str:
     requests_str = "\n\n".join(
-        f"Date {date_key}:\n"
+        f"DATE:{date_key}\n"
         + "\n".join(f"{sign}: {topic}" for sign, topic in _horoscope_topics_for_date(date_key).items())
         for date_key in date_keys
     )
@@ -643,21 +649,12 @@ def _build_horoscope_prompt(date_keys: list[str]) -> str:
 
 
 def _extract_language_block(raw_text: str, lang: str) -> str:
-    marker = f"LANG:{lang}"
-    start = raw_text.find(marker)
-    if start == -1:
-        return ""
-    start_pos: int = start + len(marker)
-    remainder: str = raw_text[start_pos:].lstrip()
-    next_positions: list[int] = []
-    for other in _HOROSCOPE_LANGS:
-        if other == lang:
-            continue
-        pos = remainder.find(f"LANG:{other}")
-        if pos != -1:
-            next_positions.append(pos)
-    end = min(next_positions) if next_positions else len(remainder)
-    return remainder[:end].strip()
+    headers = list(re.finditer(r"(?im)^[ \t#*]*LANG[ \t]*:[ \t]*(uk|en|ru)[ \t*]*$", raw_text))
+    for index, header in enumerate(headers):
+        if header[1].lower() == lang:
+            end = headers[index + 1].start() if index + 1 < len(headers) else len(raw_text)
+            return raw_text[header.end():end].strip()
+    return ""
 
 
 def _format_horoscope_line(lang: str, key: str, forecast: str) -> str:
@@ -678,11 +675,12 @@ def _build_language_payload(block: str, lang: str) -> dict[str, str]:
         line = raw_line.strip()
         if not line or re.fullmatch(r"```(?:[a-zA-Z]+)?", line):
             continue
+        line = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", line)
         line = re.sub(r"^(?:[♈-♓][\ufe0e\ufe0f]?\s*)+", "", line)
         match = re.fullmatch(r"([^:–—-]+?)\s*[-–—:]\s*(.+)", line)
         if not match:
             raise ValueError(f"Malformed horoscope line for {lang}")
-        key = keys_by_name.get(match[1].strip().casefold())
+        key = keys_by_name.get(match[1].strip(" *").casefold())
         if key is None:
             raise ValueError(f"Unknown horoscope sign for {lang}")
         if key in forecasts:
@@ -713,33 +711,33 @@ def _parse_multilang_horoscope(raw_text: str) -> dict[str, dict[str, str]]:
     return payload
 
 
-def _parse_batch_horoscope(raw_text: str) -> dict[str, dict[str, dict[str, str]]]:
-    # Returns {date_key: payload}
+def _parse_batch_horoscope(
+    raw_text: str,
+    *,
+    requested_dates: list[str] | None = None,
+) -> dict[str, dict[str, dict[str, str]]]:
+    raw_text = raw_text.replace("\r\n", "\n")
+    headers = list(re.finditer(
+        r"(?im)^[ \t#*]*(?:DATE[ \t]*:[ \t]*|DATE[ \t]+)(\d{4}-\d{2}-\d{2})[ \t:*]*$",
+        raw_text,
+    ))
+    if not headers and requested_dates and len(requested_dates) == 1:
+        # Only infer the date if the response starts with a language block.
+        if re.match(r"(?i)\A[\s#*]*(?:```\w*\s+)?[ \t#*]*LANG[ \t]*:", raw_text):
+            return {requested_dates[0]: _parse_multilang_horoscope(raw_text)}
+
     results: dict[str, dict[str, dict[str, str]]] = {}
-    blocks = raw_text.split("DATE:")
-    for block in blocks:
-        block = block.strip()
-        if not block:
-            continue
-        
-        # First line should be the date
-        lines = block.splitlines()
-        if not lines:
-            continue
-            
-        date_match = re.search(r"\d{4}-\d{2}-\d{2}", lines[0])
-        if not date_match:
-            continue
-        date_key = date_match.group(0)
-            
-        content = "\n".join(lines[1:])
-        
+    parse_error = None
+    for index, header in enumerate(headers):
+        date_key = header[1]
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(raw_text)
         try:
-            payload = _parse_multilang_horoscope(content)
-            results[date_key] = payload
-        except Exception as exc:
+            results[date_key] = _parse_multilang_horoscope(raw_text[header.end():end])
+        except ValueError as exc:
+            parse_error = exc
             logging.warning("Failed to parse horoscope block for %s: %s", date_key, exc)
-    
+    if not results and parse_error is not None:
+        raise parse_error
     return results
 
 
@@ -934,7 +932,7 @@ async def _get_or_generate_horoscope_payload(
             if not raw_text:
                 raise ValueError("Gemini returned empty batch text")
 
-            batch_results = _parse_batch_horoscope(raw_text)
+            batch_results = _parse_batch_horoscope(raw_text, requested_dates=attempt_dates)
             if not batch_results:
                 raise ValueError("Could not parse any dates from batch")
             if date_key not in batch_results:
@@ -1176,7 +1174,7 @@ async def _prepare_daily_horoscope(
         tarot_model,
         date_key,
         fallback_model,
-        allow_local_fallback=False,
+        allow_local_fallback=45 <= now.minute < 55,
         generation_attempt_limit=1,
     )
     if payload:

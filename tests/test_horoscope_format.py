@@ -1,6 +1,7 @@
 import unittest
 
 from notifications import (
+    build_admin_horoscope_preview,
     _build_emergency_horoscope_payload,
     _build_horoscope_prompt,
     _build_language_payload,
@@ -16,6 +17,13 @@ def model_lines(lang):
         f"{name} - Test forecast {index}."
         for index, name in enumerate(_HOROSCOPE_SIGNS[lang].values(), start=1)
     ]
+
+
+def response_sections(header="LANG:{lang}"):
+    return "\n".join(
+        header.format(lang=lang) + "\n" + "\n".join(model_lines(lang))
+        for lang in _HOROSCOPE_SIGNS
+    )
 
 
 class HoroscopeFormatTests(unittest.TestCase):
@@ -60,6 +68,30 @@ class HoroscopeFormatTests(unittest.TestCase):
         self.assertNotIn("THEME:", prompt)
         for sign, topic in _horoscope_topics_for_date(date).items():
             self.assertEqual(prompt.count(f"{sign}: {topic}\n"), 1)
+
+    def test_model_headers_accept_spacing_case_and_markdown(self):
+        date = "2026-12-04"
+        text = f"## Date {date}:\n" + response_sections("**Lang: {lang}**")
+        payload = _parse_batch_horoscope(text.replace("\n", "\r\n"))[date]
+        for lang in _HOROSCOPE_SIGNS:
+            self.assert_complete(payload[lang], lang)
+
+    def test_omitted_date_is_only_inferred_for_one_requested_day(self):
+        date = "2026-12-04"
+        text = response_sections()
+        self.assertIn(date, _parse_batch_horoscope(text, requested_dates=[date]))
+        self.assertEqual(_parse_batch_horoscope(text, requested_dates=[date, "2026-12-05"]), {})
+        self.assertEqual(_parse_batch_horoscope("Wrong date heading\n" + text, requested_dates=[date]), {})
+
+    def test_incomplete_response_keeps_specific_parse_error(self):
+        with self.assertRaisesRegex(ValueError, "Missing horoscope block for en"):
+            _parse_batch_horoscope("DATE:2026-12-04\nLANG:uk\n" + "\n".join(model_lines("uk")))
+
+    def test_reserve_preview_is_labeled(self):
+        date = "2026-12-04"
+        self.assertIn("резервний варіант", build_admin_horoscope_preview(date, _build_emergency_horoscope_payload(date)))
+        generated = _parse_batch_horoscope(response_sections(), requested_dates=[date])[date]
+        self.assertNotIn("резервний варіант", build_admin_horoscope_preview(date, generated))
 
     def test_ukrainian_mixed_address_is_corrected_without_changing_other_words(self):
         lines = model_lines("uk")
