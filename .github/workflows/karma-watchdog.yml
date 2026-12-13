@@ -1,0 +1,33 @@
+name: Karma watchdog
+on:
+  schedule:
+    - cron: '12,42 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: karma-production-watchdog
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && github.repository == 'EndryHolms/karma-bot' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check Karma and cooldown
+        id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/karma-watchdog.mjs check
+      - name: Restart Karma
+        if: steps.probe.outputs.restart == 'yes'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: node .github/karma-watchdog.mjs restart
