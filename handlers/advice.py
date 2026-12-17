@@ -23,7 +23,7 @@ from firebase_db import (
 from handlers.payment import send_stars_invoice
 from keyboards import CB_ADVICE, back_to_menu_kb, main_menu_kb
 from lexicon import get_text
-from gemini_runtime import generate_content
+from gemini_runtime import generate_content, sanitize_telegram_html
 from utils.navigation import send_next_screen
 from utils.brand_images import brand_photo
 
@@ -89,7 +89,7 @@ async def _gemini_text(model: Any, prompt: str) -> str:
         resp = await generate_content(model, prompt, safety_settings=SAFETY_SETTINGS)
         if not resp or not hasattr(resp, "candidates") or not resp.candidates:
             return ""
-        return resp.text.strip()
+        return sanitize_telegram_html(resp.text)
     except Exception as e:
         print(f"Advice Gen Error: {e}")
         return ""

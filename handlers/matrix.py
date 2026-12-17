@@ -20,7 +20,7 @@ from utils.matrix_math import calculate_matrix
 from utils.matrix_image import generate_matrix_image
 from utils.navigation import send_next_screen
 from utils.matrix_context import parse_matrix_context, opened_matrix_channels
-from gemini_runtime import generate_content
+from gemini_runtime import generate_content, sanitize_telegram_html
 
 router = Router()
 
@@ -243,7 +243,7 @@ async def _process_matrix_generation(message: Message, clean_dob: str, user_id: 
         )
 
         response = await generate_content(tarot_model, prompt)
-        reply_text = response.text
+        reply_text = sanitize_telegram_html(response.text or "")
 
         if not reply_text:
             raise ValueError("Empty response from AI")
@@ -282,11 +282,18 @@ async def _process_matrix_generation(message: Message, clean_dob: str, user_id: 
 
     except Exception as e:
         logging.error(f"Matrix of Destiny error for user {user_id}: {e}", exc_info=True)
-        await processing_msg.edit_text(
-            get_text(lang, "error_energy_flows"),
-            reply_markup=back_to_menu_kb(lang),
-            parse_mode="HTML"
-        )
+        try:
+            await processing_msg.edit_text(
+                get_text(lang, "error_energy_flows"),
+                reply_markup=back_to_menu_kb(lang),
+                parse_mode="HTML"
+            )
+        except Exception:
+            await message.answer(
+                get_text(lang, "error_energy_flows"),
+                reply_markup=back_to_menu_kb(lang),
+                parse_mode="HTML"
+            )
     finally:
         await release_ai_action_lock(db, user_id)
         await state.set_state(None)
@@ -342,7 +349,7 @@ async def execute_matrix_upsell(user_id: int, message: Message, channel: str, do
         )
 
         response = await generate_content(tarot_model, prompt)
-        reply_text = response.text
+        reply_text = sanitize_telegram_html(response.text or "")
 
         if not reply_text:
             raise ValueError("Empty response from AI")

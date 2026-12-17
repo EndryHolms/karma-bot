@@ -4,7 +4,32 @@ import asyncio
 import ctypes
 import gc
 import logging
+import re
 from typing import Any
+
+_SUPPORTED_TG_TAGS = {"b", "i", "u", "s", "code", "pre", "a", "blockquote", "tg-spoiler"}
+
+
+def sanitize_telegram_html(text: str) -> str:
+    """Normalize LLM output into safe Telegram HTML (converts <br>, <p>, <strong>, strips unsupported tags)."""
+    if not text:
+        return ""
+    s = text
+    s = re.sub(r"(?i)<br\s*/?>", "\n", s)
+    s = re.sub(r"(?i)</(p|div|h[1-6])>", "\n\n", s)
+    s = re.sub(r"(?i)<(p|div|h[1-6]|ul|ol)(?:\s+[^>]*)?>", "", s)
+    s = re.sub(r"(?i)<li(?:\s+[^>]*)?>", "• ", s)
+    s = re.sub(r"(?i)</li>", "\n", s)
+    s = re.sub(r"(?i)<(/?)strong>", r"<\1b>", s)
+    s = re.sub(r"(?i)<(/?)em>", r"<\1i>", s)
+
+    def _keep_supported(match: re.Match[str]) -> str:
+        tag = match.group(2).lower()
+        return match.group(0) if tag in _SUPPORTED_TG_TAGS else ""
+
+    s = re.sub(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)(?:\s+[^>]*)?>", _keep_supported, s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
 
 
 GEMINI_TIMEOUT_SECONDS = 30
