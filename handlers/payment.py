@@ -5,9 +5,7 @@ import logging
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
-from firebase_admin import firestore
-
-from firebase_db import ensure_user, increment_balance, get_user_language, claim_ai_action_lock
+from db import KarmaDB, ensure_user, increment_balance, increment_matrix_free_slots, get_user_language, claim_ai_action_lock
 from lexicon import get_text
 from keyboards import back_to_menu_kb, CB_READING_CANCEL
 
@@ -49,7 +47,7 @@ async def pre_checkout(pre_checkout_query: PreCheckoutQuery) -> None:
 
 
 @router.message(F.successful_payment)
-async def successful_payment(message: Message, state: FSMContext, db: firestore.Client, tarot_model=None) -> None:
+async def successful_payment(message: Message, state: FSMContext, db: KarmaDB, tarot_model=None) -> None:
     sp = message.successful_payment
     if not sp or not message.from_user:
         return
@@ -175,11 +173,7 @@ async def successful_payment(message: Message, state: FSMContext, db: firestore.
         return
 
     elif payload.startswith("matrix_slot:"):
-        doc_ref = db.collection("users").document(str(message.from_user.id))
-        doc = await asyncio.to_thread(lambda: doc_ref.get())
-        user_data = doc.to_dict() or {}
-        slots = int(user_data.get("matrix_free_slots", 2))
-        await asyncio.to_thread(lambda: doc_ref.set({"matrix_free_slots": slots + 1}, merge=True))
+        await increment_matrix_free_slots(db, message.from_user.id, 1)
         
         await message.answer(
             "<b>Успіх!</b> Ти відкрив 1 додатковий слот для розрахунку нової дати.\nПовертайся в меню і натискай «Матриця Долі».",

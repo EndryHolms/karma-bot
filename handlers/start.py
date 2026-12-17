@@ -6,12 +6,13 @@ from aiogram import F, Router
 from aiogram.filters import CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from firebase_admin import firestore
-
-from firebase_db import (
+from db import (
+    KarmaDB,
     REFERRAL_DAILY_BONUS,
     bind_referrer,
     ensure_user,
+    get_user,
+    get_user_language,
     release_ai_action_lock,
     update_horoscope_enabled,
     update_user_language,
@@ -258,13 +259,11 @@ def _horoscope_settings_kb(lang: str, enabled: bool) -> InlineKeyboardMarkup:
     )
 
 
-async def _render_horoscope_settings(callback: CallbackQuery, db: firestore.Client) -> None:
+async def _render_horoscope_settings(callback: CallbackQuery, db: KarmaDB) -> None:
     if not callback.from_user or not callback.message:
         return
 
-    user_id = str(callback.from_user.id)
-    doc = db.collection("users").document(user_id).get()
-    user_data = doc.to_dict() or {}
+    user_data = await get_user(db, callback.from_user.id) or {}
     lang = user_data.get("language", "uk")
     enabled = bool(user_data.get("horoscope_enabled", True))
     current_zodiac = user_data.get("zodiac_sign", "all")
@@ -280,7 +279,7 @@ async def _render_horoscope_settings(callback: CallbackQuery, db: firestore.Clie
 
 
 @router.message(CommandStart())
-async def command_start(message: Message, db: firestore.Client) -> None:
+async def command_start(message: Message, db: KarmaDB) -> None:
     if not message.from_user:
         return
 
@@ -337,7 +336,7 @@ async def command_start(message: Message, db: firestore.Client) -> None:
 
 @router.callback_query(F.data.startswith("set_lang:"))
 @router.callback_query(F.data.startswith(f"{LANG_PROFILE_PREFIX}:"))
-async def process_language_selection(callback: CallbackQuery, db: firestore.Client) -> None:
+async def process_language_selection(callback: CallbackQuery, db: KarmaDB) -> None:
     if not callback.from_user or not callback.message:
         return
 
@@ -384,14 +383,13 @@ async def process_language_selection(callback: CallbackQuery, db: firestore.Clie
 
 
 @router.callback_query(F.data == CB_PROFILE)
-async def profile(callback: CallbackQuery, db: firestore.Client) -> None:
+async def profile(callback: CallbackQuery, db: KarmaDB) -> None:
     if not callback.from_user:
         return
 
     user_id = str(callback.from_user.id)
     try:
-        doc = db.collection("users").document(user_id).get()
-        user_data = doc.to_dict() or {}
+        user_data = await get_user(db, callback.from_user.id) or {}
     except Exception as exc:
         logging.warning(
             "PROFILE_LOAD_FAILED user_id=%s error_type=%s error=%s",
@@ -436,13 +434,11 @@ async def profile(callback: CallbackQuery, db: firestore.Client) -> None:
 
 
 @router.callback_query(F.data == CB_CHANGE_LANGUAGE)
-async def change_language_from_profile(callback: CallbackQuery, db: firestore.Client) -> None:
+async def change_language_from_profile(callback: CallbackQuery, db: KarmaDB) -> None:
     if not callback.from_user or not callback.message:
         return
 
-    user_id = str(callback.from_user.id)
-    doc = db.collection("users").document(user_id).get()
-    user_data = doc.to_dict() or {}
+    user_data = await get_user(db, callback.from_user.id) or {}
     lang = user_data.get("language", "uk")
 
     await send_next_screen(
@@ -454,13 +450,11 @@ async def change_language_from_profile(callback: CallbackQuery, db: firestore.Cl
 
 
 @router.callback_query(F.data == CB_INVITE_FRIEND)
-async def invite_friend(callback: CallbackQuery, db: firestore.Client) -> None:
+async def invite_friend(callback: CallbackQuery, db: KarmaDB) -> None:
     if not callback.from_user or not callback.message:
         return
 
-    user_id = str(callback.from_user.id)
-    doc = db.collection("users").document(user_id).get()
-    user_data = doc.to_dict() or {}
+    user_data = await get_user(db, callback.from_user.id) or {}
     lang = user_data.get("language", "uk")
 
     me = await callback.bot.get_me()
@@ -492,13 +486,11 @@ async def invite_friend(callback: CallbackQuery, db: firestore.Client) -> None:
 
 
 @router.callback_query((F.data == CB_BACK_MENU) | (F.data == CB_READING_CANCEL))
-async def back_to_menu_handler(callback: CallbackQuery, db: firestore.Client, state: FSMContext) -> None:
+async def back_to_menu_handler(callback: CallbackQuery, db: KarmaDB, state: FSMContext) -> None:
     if not callback.from_user:
         return
 
-    user_id = str(callback.from_user.id)
-    doc = db.collection("users").document(user_id).get()
-    lang = doc.to_dict().get("language", "uk") if doc.exists else "uk"
+    lang = await get_user_language(db, callback.from_user.id)
 
     state_data = await state.get_data()
     is_matrix_prompt = bool(
@@ -524,7 +516,7 @@ async def back_to_menu_handler(callback: CallbackQuery, db: firestore.Client, st
 
 
 @router.callback_query(F.data == CB_CHANGE_ZODIAC)
-async def setup_zodiac(callback: CallbackQuery, db: firestore.Client) -> None:
+async def setup_zodiac(callback: CallbackQuery, db: KarmaDB) -> None:
     if not callback.from_user:
         return
 
@@ -533,13 +525,11 @@ async def setup_zodiac(callback: CallbackQuery, db: firestore.Client) -> None:
 
 
 @router.callback_query(F.data == CB_TOGGLE_HOROSCOPE)
-async def toggle_horoscope_delivery(callback: CallbackQuery, db: firestore.Client) -> None:
+async def toggle_horoscope_delivery(callback: CallbackQuery, db: KarmaDB) -> None:
     if not callback.from_user:
         return
 
-    user_id = str(callback.from_user.id)
-    doc = db.collection("users").document(user_id).get()
-    user_data = doc.to_dict() or {}
+    user_data = await get_user(db, callback.from_user.id) or {}
     lang = user_data.get("language", "uk")
     current = bool(user_data.get("horoscope_enabled", True))
     await update_horoscope_enabled(db, callback.from_user.id, not current)
@@ -548,29 +538,25 @@ async def toggle_horoscope_delivery(callback: CallbackQuery, db: firestore.Clien
 
 
 @router.callback_query(F.data.startswith("set_zodiac:"))
-async def process_set_zodiac(callback: CallbackQuery, db: firestore.Client) -> None:
+async def process_set_zodiac(callback: CallbackQuery, db: KarmaDB) -> None:
     if not callback.from_user:
         return
 
     zodiac = callback.data.split(":")[1]
     await update_user_zodiac(db, callback.from_user.id, zodiac)
 
-    user_id = str(callback.from_user.id)
-    doc = db.collection("users").document(user_id).get()
-    lang = doc.to_dict().get("language", "uk") if doc.exists else "uk"
+    lang = await get_user_language(db, callback.from_user.id)
 
     await callback.answer(get_text(lang, "zodiac_saved"))
     await _render_horoscope_settings(callback, db)
 
 
 @router.callback_query(F.data == CB_CLOSE)
-async def close_menu_handler(callback: CallbackQuery, db: firestore.Client, state: FSMContext) -> None:
+async def close_menu_handler(callback: CallbackQuery, db: KarmaDB, state: FSMContext) -> None:
     if not callback.from_user or not callback.message:
         return
 
-    user_id = str(callback.from_user.id)
-    doc = db.collection("users").document(user_id).get()
-    lang = doc.to_dict().get("language", "uk") if doc.exists else "uk"
+    lang = await get_user_language(db, callback.from_user.id)
 
     state_data = await state.get_data()
     is_matrix_prompt = state_data.get("matrix_date_prompt_id") == callback.message.message_id
@@ -585,5 +571,5 @@ async def close_menu_handler(callback: CallbackQuery, db: firestore.Client, stat
     await callback.answer()
 
 @router.message(F.text, StateFilter(None))
-async def unknown_message_handler(message: Message, db: firestore.Client) -> None:
+async def unknown_message_handler(message: Message, db: KarmaDB) -> None:
     pass

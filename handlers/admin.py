@@ -9,9 +9,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from firebase_admin import firestore
-
-from firebase_db import get_chat_history, get_referred_users, get_user, get_user_stats, set_balance
+from db import KarmaDB, get_chat_history, get_referred_users, get_user, get_user_stats, set_balance
 from notifications import (
     HOROSCOPE_REGENERATE_CALLBACK_PREFIX,
     HOROSCOPE_SELECT_CALLBACK_PREFIX,
@@ -175,7 +173,7 @@ async def admin_back(callback: CallbackQuery, state: FSMContext) -> None:
 @router.callback_query(F.data.startswith(f"{HOROSCOPE_REGENERATE_CALLBACK_PREFIX}:"))
 async def admin_regenerate_horoscope(
     callback: CallbackQuery,
-    db: firestore.Client,
+    db: KarmaDB,
     tarot_model: Any,
     fallback_model: Any | None = None,
 ) -> None:
@@ -248,7 +246,7 @@ async def admin_regenerate_horoscope(
 @router.callback_query(F.data.startswith(f"{HOROSCOPE_SELECT_CALLBACK_PREFIX}:"))
 async def admin_select_horoscope_version(
     callback: CallbackQuery,
-    db: firestore.Client,
+    db: KarmaDB,
 ) -> None:
     if not _is_admin(callback.from_user.id if callback.from_user else None):
         await callback.answer("Недостатньо прав", show_alert=True)
@@ -286,7 +284,7 @@ async def admin_select_horoscope_version(
 
 
 @router.callback_query(F.data == CB_ADMIN_STATS)
-async def admin_stats(callback: CallbackQuery, db: firestore.Client) -> None:
+async def admin_stats(callback: CallbackQuery, db: KarmaDB) -> None:
     if not _is_admin(callback.from_user.id if callback.from_user else None):
         return
 
@@ -324,7 +322,7 @@ async def admin_user_prompt(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.message(AdminStates.waiting_for_user_id)
-async def admin_user_lookup(message: Message, state: FSMContext, db: firestore.Client) -> None:
+async def admin_user_lookup(message: Message, state: FSMContext, db: KarmaDB) -> None:
     if not _is_admin(message.from_user.id if message.from_user else None):
         return
 
@@ -348,7 +346,7 @@ async def admin_user_lookup(message: Message, state: FSMContext, db: firestore.C
 
 
 @router.callback_query(F.data.startswith(f"{CB_ADMIN_REFERRALS}:"))
-async def admin_referrals(callback: CallbackQuery, db: firestore.Client) -> None:
+async def admin_referrals(callback: CallbackQuery, db: KarmaDB) -> None:
     if not _is_admin(callback.from_user.id if callback.from_user else None):
         return
 
@@ -382,7 +380,7 @@ async def admin_referrals(callback: CallbackQuery, db: firestore.Client) -> None
 
 
 @router.callback_query(F.data.startswith(f"{CB_ADMIN_SET_BALANCE}:"))
-async def admin_set_balance_prompt(callback: CallbackQuery, state: FSMContext, db: firestore.Client) -> None:
+async def admin_set_balance_prompt(callback: CallbackQuery, state: FSMContext, db: KarmaDB) -> None:
     if not _is_admin(callback.from_user.id if callback.from_user else None):
         return
 
@@ -405,7 +403,7 @@ async def admin_set_balance_prompt(callback: CallbackQuery, state: FSMContext, d
 
 
 @router.message(AdminStates.waiting_for_balance)
-async def admin_set_balance_value(message: Message, state: FSMContext, db: firestore.Client) -> None:
+async def admin_set_balance_value(message: Message, state: FSMContext, db: KarmaDB) -> None:
     if not _is_admin(message.from_user.id if message.from_user else None):
         return
 
@@ -438,7 +436,7 @@ async def admin_set_balance_value(message: Message, state: FSMContext, db: fires
 
 
 @router.callback_query(F.data.startswith(f"{CB_ADMIN_HISTORY}:"))
-async def admin_chat_history(callback: CallbackQuery, db: firestore.Client) -> None:
+async def admin_chat_history(callback: CallbackQuery, db: KarmaDB) -> None:
     if not _is_admin(callback.from_user.id if callback.from_user else None):
         return
 

@@ -7,10 +7,10 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
-from firebase_admin import firestore
 from google.generativeai.types import HarmCategory, HarmBlockThreshold
 
-from firebase_db import (
+from db import (
+    KarmaDB,
     InsufficientBalanceError,
     claim_ai_action_lock,
     ensure_user,
@@ -96,7 +96,7 @@ async def _gemini_text(model: Any, prompt: str) -> str:
 
 
 @router.callback_query(F.data == CB_ADVICE)
-async def ask_advice_start(callback: CallbackQuery, state: FSMContext, db: firestore.Client) -> None:
+async def ask_advice_start(callback: CallbackQuery, state: FSMContext, db: KarmaDB) -> None:
     if not callback.from_user:
         return
     await ensure_user(
@@ -148,7 +148,7 @@ async def ask_advice_start(callback: CallbackQuery, state: FSMContext, db: fires
 
 
 @router.message(AdviceStates.waiting_for_question)
-async def advice_process(message: Message, state: FSMContext, advice_model: Any, db: firestore.Client) -> None:
+async def advice_process(message: Message, state: FSMContext, advice_model: Any, db: KarmaDB) -> None:
     if not message.from_user:
         return
 

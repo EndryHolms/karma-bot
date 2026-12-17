@@ -8,6 +8,7 @@ from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import SendMessage, SendPhoto
 
+from db import get_and_set_nav_menu
 from utils.navigation import is_disposable_menu_text
 
 
@@ -28,15 +29,10 @@ class MainMenuLifecycleMiddleware(BaseRequestMiddleware):
 
         async with self._locks[hash(str(method.chat_id)) % len(self._locks)]:
             result = await make_request(bot, method)
-            reference = self.db.collection("bot_navigation").document(f"{bot.id}_{result.chat.id}")
+            nav_key = f"{bot.id}_{result.chat.id}"
             try:
-                snapshot = await asyncio.to_thread(reference.get)
-                previous = snapshot.to_dict() or {}
                 disposable = is_disposable_menu_text(result.text)
-                await asyncio.to_thread(reference.set, {
-                    "message_id": result.message_id,
-                    "disposable": disposable,
-                })
+                previous = await get_and_set_nav_menu(self.db, nav_key, result.message_id, disposable)
             except Exception:
                 logging.warning("Could not track the latest main menu", exc_info=True)
                 return result

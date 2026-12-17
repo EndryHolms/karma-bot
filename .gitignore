@@ -2,3 +2,7 @@
 serviceAccountKey.json
 .venv/
 __pycache__/
+karma.db
+karma.db-wal
+karma.db-shm
+backups/

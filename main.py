@@ -17,7 +17,7 @@ from google.generativeai.types import HarmBlockThreshold, HarmCategory
 import pytz
 
 from config import load_settings
-from firebase_db import check_firestore_access, init_firestore
+from db import init_db
 from handlers.admin import router as admin_router
 from handlers.advice import router as advice_router
 from handlers.payment import router as payment_router
@@ -68,12 +68,7 @@ async def main() -> None:
         ThreadPoolExecutor(max_workers=4, thread_name_prefix="karma-worker")
     )
     settings = load_settings()
-    db = await init_firestore(
-        settings.firebase_cred_path,
-        firebase_credentials_json=settings.firebase_credentials_json,
-        firebase_credentials_b64=settings.firebase_credentials_b64,
-    )
-    await check_firestore_access(db)
+    db = await init_db(settings.db_path)
 
     genai.configure(api_key=settings.gemini_api_key)
 

@@ -12,9 +12,9 @@ import pytz
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from firebase_admin import firestore
+import sqlite3
 
-from firebase_db import log_chat_message
+from db import KarmaDB, get_all_users, log_chat_message, update_user_fields
 from gemini_runtime import generate_content
 from keyboards import main_menu_kb
 
@@ -229,109 +229,99 @@ def _parse_date(value: str | None) -> datetime | None:
         return None
 
 
-def _daily_horoscope_doc(db: firestore.Client, date_key: str):
-    return db.collection("daily_horoscopes").document(date_key)
+async def _load_users(db: KarmaDB) -> list[dict[str, Any]]:
+    return await get_all_users(db)
 
 
-async def _load_users(db: firestore.Client) -> list[Any]:
-    def _read_sync() -> list[Any]:
-        return list(
-            db.collection("users").stream(timeout=_FIRESTORE_TIMEOUT_SECONDS)
-        )
-
-    return await asyncio.wait_for(
-        asyncio.to_thread(_read_sync),
-        timeout=_FIRESTORE_TIMEOUT_SECONDS + 5,
+async def _store_share_text(db: KarmaDB, user_id: str | int, text: str, date_key: str) -> None:
+    await update_user_fields(
+        db,
+        int(user_id),
+        last_horoscope_share_text=text,
+        last_horoscope_share_date=date_key,
     )
 
 
-async def _store_share_text(db: firestore.Client, user_id: str, text: str, date_key: str) -> None:
-    def _write_sync() -> None:
-        db.collection("users").document(user_id).set(
-            {
-                "last_horoscope_share_text": text,
-                "last_horoscope_share_date": date_key,
-            },
-            merge=True,
-        )
-
-    await asyncio.to_thread(_write_sync)
+async def _mark_monthly_reminder_sent(db: KarmaDB, user_id: str | int, month_key: str) -> None:
+    await update_user_fields(
+        db,
+        int(user_id),
+        last_monthly_card_reminder_month=month_key,
+    )
 
 
-async def _mark_monthly_reminder_sent(db: firestore.Client, user_id: str, month_key: str) -> None:
-    def _write_sync() -> None:
-        db.collection("users").document(user_id).set(
-            {"last_monthly_card_reminder_month": month_key},
-            merge=True,
-        )
-
-    await asyncio.to_thread(_write_sync)
-
-
-async def _get_cached_horoscope_payload(db: firestore.Client, date_key: str) -> dict[str, dict[str, str]] | None:
-    def _read_sync() -> dict[str, dict[str, str]] | None:
-        snap = _daily_horoscope_doc(db, date_key).get(
-            timeout=_FIRESTORE_TIMEOUT_SECONDS
-        )
-        if not snap.exists:
+async def _get_cached_horoscope_payload(db: KarmaDB, date_key: str) -> dict[str, dict[str, str]] | None:
+    def _read(conn: sqlite3.Connection) -> dict[str, dict[str, str]] | None:
+        row = conn.execute(
+            "SELECT payload_json FROM daily_horoscopes WHERE date_key = ?",
+            (date_key,),
+        ).fetchone()
+        if not row or not row["payload_json"]:
             return None
-        data = snap.to_dict() or {}
-        payload = data.get("payload")
-        return payload if isinstance(payload, dict) else None
-
-    return await asyncio.to_thread(_read_sync)
-
-
-async def _get_last_generation_error(db: firestore.Client, date_key: str) -> str | None:
-    def _read_sync() -> str | None:
-        snap = _daily_horoscope_doc(db, date_key).get(
-            timeout=_FIRESTORE_TIMEOUT_SECONDS
-        )
-        if not snap.exists:
+        try:
+            payload = json.loads(row["payload_json"])
+            return payload if isinstance(payload, dict) else None
+        except json.JSONDecodeError:
             return None
-        data = snap.to_dict() or {}
-        error = data.get("generation_error")
+
+    return await asyncio.to_thread(db.run_read, _read)
+
+
+async def _get_last_generation_error(db: KarmaDB, date_key: str) -> str | None:
+    def _read(conn: sqlite3.Connection) -> str | None:
+        row = conn.execute(
+            "SELECT generation_error FROM daily_horoscopes WHERE date_key = ?",
+            (date_key,),
+        ).fetchone()
+        if not row:
+            return None
+        error = row["generation_error"]
         return error if isinstance(error, str) and error.strip() else None
 
-    return await asyncio.to_thread(_read_sync)
+    return await asyncio.to_thread(db.run_read, _read)
 
 
 async def _store_cached_horoscope_payload(
-    db: firestore.Client,
+    db: KarmaDB,
     date_key: str,
     payload: dict[str, dict[str, str]],
     source: str = "gemini",
 ) -> None:
     version_id = horoscope_payload_version_id(payload)
+    payload_json = json.dumps(payload, ensure_ascii=False)
+    now_iso = datetime.utcnow().isoformat()
 
-    def _write_sync() -> None:
-        horoscope_ref = _daily_horoscope_doc(db, date_key)
-        version_ref = horoscope_ref.collection("versions").document(version_id)
-        batch = db.batch()
-        batch.set(
-            version_ref,
-            {
-                "payload": payload,
-                "source": source,
-                "created_at": firestore.SERVER_TIMESTAMP,
-            },
-            merge=True,
+    def _tx(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            INSERT INTO horoscope_versions (date_key, version_id, payload_json, source, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(date_key, version_id) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                source = excluded.source,
+                created_at = excluded.created_at
+            """,
+            (date_key, version_id, payload_json, source, now_iso),
         )
-        batch.set(
-            horoscope_ref,
-            {
-                "source": source,
-                "payload": payload,
-                "current_version_id": version_id,
-                "created_at": firestore.SERVER_TIMESTAMP,
-                "generation_error": firestore.DELETE_FIELD,
-                "preview_sent_at": firestore.DELETE_FIELD,
-            },
-            merge=True,
+        conn.execute(
+            """
+            INSERT INTO daily_horoscopes (
+                date_key, source, payload_json, current_version_id, created_at,
+                generation_error, preview_sent_at
+            )
+            VALUES (?, ?, ?, ?, ?, NULL, NULL)
+            ON CONFLICT(date_key) DO UPDATE SET
+                source = excluded.source,
+                payload_json = excluded.payload_json,
+                current_version_id = excluded.current_version_id,
+                created_at = excluded.created_at,
+                generation_error = NULL,
+                preview_sent_at = NULL
+            """,
+            (date_key, source, payload_json, version_id, now_iso),
         )
-        batch.commit()
 
-    await asyncio.to_thread(_write_sync)
+    await asyncio.to_thread(db.run_tx, _tx)
 
 
 def horoscope_payload_version_id(payload: dict[str, dict[str, str]]) -> str:
@@ -340,41 +330,43 @@ def horoscope_payload_version_id(payload: dict[str, dict[str, str]]) -> str:
 
 
 async def ensure_current_horoscope_version(
-    db: firestore.Client,
+    db: KarmaDB,
     date_key: str,
 ) -> str | None:
-    def _write_sync() -> str | None:
-        horoscope_ref = _daily_horoscope_doc(db, date_key)
-        snap = horoscope_ref.get(timeout=_FIRESTORE_TIMEOUT_SECONDS)
-        if not snap.exists:
-            return None
+    now_iso = datetime.utcnow().isoformat()
 
-        data = snap.to_dict() or {}
-        payload = data.get("payload")
+    def _tx(conn: sqlite3.Connection) -> str | None:
+        row = conn.execute(
+            "SELECT payload_json, source FROM daily_horoscopes WHERE date_key = ?",
+            (date_key,),
+        ).fetchone()
+        if not row or not row["payload_json"]:
+            return None
+        try:
+            payload = json.loads(row["payload_json"])
+        except json.JSONDecodeError:
+            return None
         if not isinstance(payload, dict):
             return None
-
         version_id = horoscope_payload_version_id(payload)
-        version_ref = horoscope_ref.collection("versions").document(version_id)
-        batch = db.batch()
-        batch.set(
-            version_ref,
-            {
-                "payload": payload,
-                "source": data.get("source", "gemini"),
-                "created_at": firestore.SERVER_TIMESTAMP,
-            },
-            merge=True,
+        conn.execute(
+            """
+            INSERT INTO horoscope_versions (date_key, version_id, payload_json, source, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(date_key, version_id) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                source = excluded.source,
+                created_at = excluded.created_at
+            """,
+            (date_key, version_id, row["payload_json"], row["source"] or "gemini", now_iso),
         )
-        batch.set(
-            horoscope_ref,
-            {"current_version_id": version_id},
-            merge=True,
+        conn.execute(
+            "UPDATE daily_horoscopes SET current_version_id = ? WHERE date_key = ?",
+            (version_id, date_key),
         )
-        batch.commit()
         return version_id
 
-    return await asyncio.to_thread(_write_sync)
+    return await asyncio.to_thread(db.run_tx, _tx)
 
 
 def build_admin_horoscope_preview(
@@ -429,42 +421,36 @@ def admin_horoscope_preview_kb(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def _claim_admin_preview(db: firestore.Client, date_key: str) -> bool:
-    def _tx_sync() -> bool:
-        ref = _daily_horoscope_doc(db, date_key)
+async def _claim_admin_preview(db: KarmaDB, date_key: str) -> bool:
+    def _tx(conn: sqlite3.Connection) -> bool:
+        row = conn.execute(
+            "SELECT payload_json, preview_sent_at FROM daily_horoscopes WHERE date_key = ?",
+            (date_key,),
+        ).fetchone()
+        if not row or not row["payload_json"] or row["preview_sent_at"]:
+            return False
+        conn.execute(
+            "UPDATE daily_horoscopes SET preview_sent_at = ? WHERE date_key = ?",
+            (datetime.utcnow().isoformat(), date_key),
+        )
+        return True
 
-        @firestore.transactional
-        def _run(transaction: firestore.Transaction) -> bool:
-            snap = ref.get(transaction=transaction, timeout=_FIRESTORE_TIMEOUT_SECONDS)
-            data = snap.to_dict() or {}
-            if not data.get("payload") or data.get("preview_sent_at"):
-                return False
-            transaction.set(
-                ref,
-                {"preview_sent_at": datetime.utcnow().isoformat()},
-                merge=True,
-            )
-            return True
-
-        return _run(db.transaction())
-
-    return await asyncio.to_thread(_tx_sync)
+    return await asyncio.to_thread(db.run_tx, _tx)
 
 
-async def _release_admin_preview_claim(db: firestore.Client, date_key: str) -> None:
-    def _write_sync() -> None:
-        _daily_horoscope_doc(db, date_key).set(
-            {"preview_sent_at": firestore.DELETE_FIELD},
-            merge=True,
-            timeout=_FIRESTORE_TIMEOUT_SECONDS,
+async def _release_admin_preview_claim(db: KarmaDB, date_key: str) -> None:
+    def _tx(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "UPDATE daily_horoscopes SET preview_sent_at = NULL WHERE date_key = ?",
+            (date_key,),
         )
 
-    await asyncio.to_thread(_write_sync)
+    await asyncio.to_thread(db.run_tx, _tx)
 
 
 async def notify_admins_horoscope_preview(
     bot: Bot,
-    db: firestore.Client,
+    db: KarmaDB,
     date_key: str,
     payload: dict[str, dict[str, str]],
 ) -> None:
@@ -519,19 +505,24 @@ async def _notify_admins_local_horoscope(bot: Bot, date_key: str, reason: str) -
 
 
 
-async def _set_generation_error(db: firestore.Client, date_key: str, message: str, attempt: int) -> None:
-    def _write_sync() -> None:
-        _daily_horoscope_doc(db, date_key).set(
-            {
-                "generation_error": message,
-                "generation_attempt": attempt,
-                "generation_failed_at": firestore.SERVER_TIMESTAMP,
-            },
-            merge=True,
+async def _set_generation_error(db: KarmaDB, date_key: str, message: str, attempt: int) -> None:
+    now_iso = datetime.utcnow().isoformat()
+
+    def _tx(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            INSERT INTO daily_horoscopes (date_key, generation_error, generation_attempt, generation_failed_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(date_key) DO UPDATE SET
+                generation_error = excluded.generation_error,
+                generation_attempt = excluded.generation_attempt,
+                generation_failed_at = excluded.generation_failed_at
+            """,
+            (date_key, message, int(attempt), now_iso),
         )
 
     try:
-        await asyncio.to_thread(_write_sync)
+        await asyncio.to_thread(db.run_tx, _tx)
     except Exception as exc:
         logging.warning(
             "HOROSCOPE_GENERATION_ERROR_WRITE_FAILED date_key=%s error_type=%s error=%s",
@@ -541,72 +532,78 @@ async def _set_generation_error(db: firestore.Client, date_key: str, message: st
         )
 
 
-async def _claim_delivery(db: firestore.Client, date_key: str, now: datetime) -> bool:
-    def _tx_sync() -> bool:
-        ref = _daily_horoscope_doc(db, date_key)
-        now_iso = now.isoformat()
-        stale_before_iso = (now - timedelta(minutes=_DELIVERY_LOCK_STALE_MINUTES)).isoformat()
+async def _claim_delivery(db: KarmaDB, date_key: str, now: datetime) -> bool:
+    now_iso = now.isoformat()
+    stale_before_iso = (now - timedelta(minutes=_DELIVERY_LOCK_STALE_MINUTES)).isoformat()
 
-        @firestore.transactional
-        def _run(transaction: firestore.Transaction) -> bool:
-            snap = ref.get(
-                transaction=transaction,
-                timeout=_FIRESTORE_TIMEOUT_SECONDS,
-            )
-            data = snap.to_dict() or {}
-
-            if data.get("delivery_completed_at"):
+    def _tx(conn: sqlite3.Connection) -> bool:
+        row = conn.execute(
+            "SELECT delivery_completed_at, delivery_started_at FROM daily_horoscopes WHERE date_key = ?",
+            (date_key,),
+        ).fetchone()
+        if row:
+            if row["delivery_completed_at"]:
                 return False
-
-            started_at = data.get("delivery_started_at")
+            started_at = row["delivery_started_at"]
             if started_at and isinstance(started_at, str) and started_at > stale_before_iso:
                 return False
+        conn.execute(
+            """
+            INSERT INTO daily_horoscopes (date_key, delivery_started_at, delivery_error)
+            VALUES (?, ?, NULL)
+            ON CONFLICT(date_key) DO UPDATE SET
+                delivery_started_at = excluded.delivery_started_at,
+                delivery_error = NULL
+            """,
+            (date_key, now_iso),
+        )
+        return True
 
-            transaction.set(
-                ref,
-                {
-                    "delivery_started_at": now_iso,
-                    "delivery_error": firestore.DELETE_FIELD,
-                },
-                merge=True,
+    return await asyncio.to_thread(db.run_tx, _tx)
+
+
+async def _mark_delivery_completed(db: KarmaDB, date_key: str, sent_count: int) -> None:
+    now_iso = datetime.utcnow().isoformat()
+
+    def _tx(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            INSERT INTO daily_horoscopes (
+                date_key, delivery_completed_at, delivery_sent_count,
+                delivery_error, delivery_started_at
             )
-            return True
-
-        transaction = db.transaction()
-        return _run(transaction)
-
-    return await asyncio.to_thread(_tx_sync)
-
-
-async def _mark_delivery_completed(db: firestore.Client, date_key: str, sent_count: int) -> None:
-    def _write_sync() -> None:
-        _daily_horoscope_doc(db, date_key).set(
-            {
-                "delivery_completed_at": datetime.utcnow().isoformat(),
-                "delivery_sent_count": sent_count,
-                "delivery_error": firestore.DELETE_FIELD,
-                "delivery_started_at": firestore.DELETE_FIELD,
-            },
-            merge=True,
-            timeout=_FIRESTORE_TIMEOUT_SECONDS,
+            VALUES (?, ?, ?, NULL, NULL)
+            ON CONFLICT(date_key) DO UPDATE SET
+                delivery_completed_at = excluded.delivery_completed_at,
+                delivery_sent_count = excluded.delivery_sent_count,
+                delivery_error = NULL,
+                delivery_started_at = NULL
+            """,
+            (date_key, now_iso, int(sent_count)),
         )
 
-    await asyncio.to_thread(_write_sync)
+    await asyncio.to_thread(db.run_tx, _tx)
 
 
-async def _mark_delivery_error(db: firestore.Client, date_key: str, message: str) -> None:
-    def _write_sync() -> None:
-        _daily_horoscope_doc(db, date_key).set(
-            {
-                "delivery_error": message,
-                "delivery_failed_at": datetime.utcnow().isoformat(),
-                "delivery_started_at": firestore.DELETE_FIELD,
-            },
-            merge=True,
-            timeout=_FIRESTORE_TIMEOUT_SECONDS,
+async def _mark_delivery_error(db: KarmaDB, date_key: str, message: str) -> None:
+    now_iso = datetime.utcnow().isoformat()
+
+    def _tx(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            INSERT INTO daily_horoscopes (
+                date_key, delivery_error, delivery_failed_at, delivery_started_at
+            )
+            VALUES (?, ?, ?, NULL)
+            ON CONFLICT(date_key) DO UPDATE SET
+                delivery_error = excluded.delivery_error,
+                delivery_failed_at = excluded.delivery_failed_at,
+                delivery_started_at = NULL
+            """,
+            (date_key, message, now_iso),
         )
 
-    await asyncio.to_thread(_write_sync)
+    await asyncio.to_thread(db.run_tx, _tx)
 
 
 def _build_horoscope_prompt(date_keys: list[str]) -> str:
@@ -836,7 +833,7 @@ def _build_emergency_horoscope_payload(date_key: str) -> dict[str, dict[str, str
 
 
 async def _get_or_generate_horoscope_payload(
-    db: firestore.Client,
+    db: KarmaDB,
     tarot_model: Any,
     date_key: str,
     fallback_model: Any | None = None,
@@ -1057,7 +1054,7 @@ async def _get_or_generate_horoscope_payload(
     return payload
 
 
-async def send_monthly_card_reminders(bot: Bot, db: firestore.Client):
+async def send_monthly_card_reminders(bot: Bot, db: KarmaDB):
     logging.info("Starting monthly card reminder broadcast")
 
     tz = pytz.timezone("Europe/Kyiv")
@@ -1067,9 +1064,8 @@ async def send_monthly_card_reminders(bot: Bot, db: firestore.Client):
     users = await _load_users(db)
 
     count = 0
-    for doc in users:
-        user_data = doc.to_dict() or {}
-        user_id = doc.id
+    for user_data in users:
+        user_id = str(user_data["user_id"])
         lang = user_data.get("language", "uk")
 
         last_daily_card_date = _parse_date(user_data.get("last_daily_card_date"))
@@ -1104,7 +1100,7 @@ async def send_monthly_card_reminders(bot: Bot, db: firestore.Client):
 
 async def _send_daily_horoscope(
     bot: Bot,
-    db: firestore.Client,
+    db: KarmaDB,
     tarot_model: Any,
     fallback_model: Any | None = None,
 ):
@@ -1145,9 +1141,8 @@ async def _send_daily_horoscope(
         bot_link = f"https://t.me/{me.username}" if me.username else None
         users = await _load_users(db)
 
-        for doc in users:
-            user_data = doc.to_dict() or {}
-            user_id = doc.id
+        for user_data in users:
+            user_id = str(user_data["user_id"])
             lang = user_data.get("language", "uk")
             if lang not in payload:
                 lang = "uk"
@@ -1204,7 +1199,7 @@ async def _send_daily_horoscope(
 
 async def _prepare_daily_horoscope(
     bot: Bot,
-    db: firestore.Client,
+    db: KarmaDB,
     tarot_model: Any,
     fallback_model: Any | None = None,
 ) -> None:
@@ -1230,7 +1225,7 @@ async def _prepare_daily_horoscope(
 
 async def prepare_daily_horoscope(
     bot: Bot,
-    db: firestore.Client,
+    db: KarmaDB,
     tarot_model: Any,
     fallback_model: Any | None = None,
 ) -> None:
@@ -1249,7 +1244,7 @@ async def prepare_daily_horoscope(
 
 
 async def regenerate_daily_horoscope(
-    db: firestore.Client,
+    db: KarmaDB,
     tarot_model: Any,
     date_key: str,
     fallback_model: Any | None = None,
@@ -1275,7 +1270,7 @@ async def regenerate_daily_horoscope(
 
 
 async def select_daily_horoscope_version(
-    db: firestore.Client,
+    db: KarmaDB,
     date_key: str,
     version_id: str,
     admin_id: int,
@@ -1285,52 +1280,56 @@ async def select_daily_horoscope_version(
     if date_key != now.strftime("%Y-%m-%d") or now.hour >= 9:
         raise ValueError("Цей гороскоп уже не можна змінити: розсилка почалася або дата минула.")
 
-    def _tx_sync() -> None:
-        horoscope_ref = _daily_horoscope_doc(db, date_key)
-        version_ref = horoscope_ref.collection("versions").document(version_id)
+    now_iso = datetime.utcnow().isoformat()
 
-        @firestore.transactional
-        def _run(transaction: firestore.Transaction) -> None:
-            horoscope_snap = horoscope_ref.get(
-                transaction=transaction,
-                timeout=_FIRESTORE_TIMEOUT_SECONDS,
+    def _tx(conn: sqlite3.Connection) -> None:
+        horoscope_row = conn.execute(
+            "SELECT delivery_started_at, delivery_completed_at FROM daily_horoscopes WHERE date_key = ?",
+            (date_key,),
+        ).fetchone()
+        version_row = conn.execute(
+            "SELECT payload_json, source FROM horoscope_versions WHERE date_key = ? AND version_id = ?",
+            (date_key, version_id),
+        ).fetchone()
+        if not version_row:
+            raise LookupError("Збережену версію гороскопу не знайдено.")
+        if horoscope_row and (horoscope_row["delivery_started_at"] or horoscope_row["delivery_completed_at"]):
+            raise ValueError("Розсилка вже почалася, тому змінити гороскоп неможливо.")
+        try:
+            payload = json.loads(version_row["payload_json"])
+        except json.JSONDecodeError:
+            payload = None
+        if not isinstance(payload, dict):
+            raise LookupError("Збережена версія гороскопу пошкоджена.")
+        conn.execute(
+            """
+            INSERT INTO daily_horoscopes (
+                date_key, payload_json, source, current_version_id, selected_by_admin, selected_at
             )
-            version_snap = version_ref.get(
-                transaction=transaction,
-                timeout=_FIRESTORE_TIMEOUT_SECONDS,
-            )
-            if not version_snap.exists:
-                raise LookupError("Збережену версію гороскопу не знайдено.")
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(date_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                source = excluded.source,
+                current_version_id = excluded.current_version_id,
+                selected_by_admin = excluded.selected_by_admin,
+                selected_at = excluded.selected_at
+            """,
+            (
+                date_key,
+                version_row["payload_json"],
+                version_row["source"] or "gemini",
+                version_id,
+                int(admin_id),
+                now_iso,
+            ),
+        )
 
-            horoscope_data = horoscope_snap.to_dict() or {}
-            if horoscope_data.get("delivery_started_at") or horoscope_data.get("delivery_completed_at"):
-                raise ValueError("Розсилка вже почалася, тому змінити гороскоп неможливо.")
-
-            version_data = version_snap.to_dict() or {}
-            payload = version_data.get("payload")
-            if not isinstance(payload, dict):
-                raise LookupError("Збережена версія гороскопу пошкоджена.")
-
-            transaction.set(
-                horoscope_ref,
-                {
-                    "payload": payload,
-                    "source": version_data.get("source", "gemini"),
-                    "current_version_id": version_id,
-                    "selected_by_admin": admin_id,
-                    "selected_at": datetime.utcnow().isoformat(),
-                },
-                merge=True,
-            )
-
-        _run(db.transaction())
-
-    await asyncio.to_thread(_tx_sync)
+    await asyncio.to_thread(db.run_tx, _tx)
 
 
 async def send_daily_horoscope(
     bot: Bot,
-    db: firestore.Client,
+    db: KarmaDB,
     tarot_model: Any,
     fallback_model: Any | None = None,
 ):

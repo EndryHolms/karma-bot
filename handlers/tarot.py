@@ -14,9 +14,8 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
-from firebase_admin import firestore
-
-from firebase_db import (
+from db import (
+    KarmaDB,
     REFERRAL_DAILY_BONUS,
     InsufficientBalanceError,
     claim_ai_action_lock,
@@ -159,7 +158,7 @@ async def _send_long(message: Message, text: str, reply_markup: Any = None, lang
 async def _start_paid_reading(
     callback: CallbackQuery,
     state: FSMContext,
-    db: firestore.Client,
+    db: KarmaDB,
     *,
     reading_key: str,
     price: int,
@@ -220,7 +219,7 @@ async def _start_paid_reading(
 
 
 @router.callback_query(F.data == CB_DAILY)
-async def daily_card(callback: CallbackQuery, db: firestore.Client, tarot_model: Any) -> None:
+async def daily_card(callback: CallbackQuery, db: KarmaDB, tarot_model: Any) -> None:
     if not callback.from_user:
         return
     user_id = str(callback.from_user.id)
@@ -304,7 +303,7 @@ async def daily_card(callback: CallbackQuery, db: firestore.Client, tarot_model:
 
 
 @router.callback_query(F.data == CB_RELATIONSHIP)
-async def relationship_reading(callback: CallbackQuery, state: FSMContext, db: firestore.Client) -> None:
+async def relationship_reading(callback: CallbackQuery, state: FSMContext, db: KarmaDB) -> None:
     await _start_paid_reading(
         callback,
         state,
@@ -316,7 +315,7 @@ async def relationship_reading(callback: CallbackQuery, state: FSMContext, db: f
 
 
 @router.callback_query(F.data == CB_CAREER)
-async def career_reading(callback: CallbackQuery, state: FSMContext, db: firestore.Client) -> None:
+async def career_reading(callback: CallbackQuery, state: FSMContext, db: KarmaDB) -> None:
     await _start_paid_reading(
         callback,
         state,
@@ -328,7 +327,7 @@ async def career_reading(callback: CallbackQuery, state: FSMContext, db: firesto
 
 
 @router.message(ReadingStates.waiting_for_context)
-async def reading_context_message(message: Message, state: FSMContext, db: firestore.Client, bot: Any, tarot_model: Any) -> None:
+async def reading_context_message(message: Message, state: FSMContext, db: KarmaDB, bot: Any, tarot_model: Any) -> None:
     if not message.from_user:
         return
     lang = await get_user_language(db, message.from_user.id)

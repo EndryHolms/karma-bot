@@ -6,7 +6,7 @@ from typing import Any, Awaitable, Callable, Dict
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
-from firebase_db import get_user_language, log_chat_message
+from db import get_user_language, log_chat_message
 from lexicon import get_text
 
 logger = logging.getLogger(__name__)

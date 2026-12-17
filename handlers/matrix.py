@@ -10,9 +10,19 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message, BufferedInputFile, ReplyParameters
-from firebase_admin import firestore
-
-from firebase_db import claim_ai_action_lock, get_user_language, log_chat_message, release_ai_action_lock, get_balance, increment_balance
+from db import (
+    KarmaDB,
+    claim_ai_action_lock,
+    get_balance,
+    get_user,
+    get_user_language,
+    increment_balance,
+    increment_matrix_free_slots,
+    log_chat_message,
+    parse_iso_datetime,
+    release_ai_action_lock,
+    update_user_fields,
+)
 from handlers.admin import ADMIN_IDS
 from keyboards import back_to_menu_kb, matrix_upsell_kb, matrix_saved_dob_kb, CB_MATRIX_FINANCE, CB_MATRIX_LOVE, CB_MATRIX_CLOSE, CB_MATRIX_USE_SAVED, CB_MATRIX_BUY_SLOT
 from lexicon import get_text
@@ -70,7 +80,7 @@ class MatrixStates(StatesGroup):
 
 
 @router.callback_query(F.data == CB_MATRIX)
-async def start_matrix(callback: CallbackQuery, state: FSMContext, db: firestore.Client) -> None:
+async def start_matrix(callback: CallbackQuery, state: FSMContext, db: KarmaDB) -> None:
     if not callback.from_user or not callback.message:
         return
 
@@ -85,8 +95,7 @@ async def start_matrix(callback: CallbackQuery, state: FSMContext, db: firestore
     await state.set_state(MatrixStates.waiting_for_dob)
     await state.update_data(action_key=action_key)
 
-    doc = await asyncio.to_thread(lambda: db.collection("users").document(str(callback.from_user.id)).get())
-    user_data = doc.to_dict() or {}
+    user_data = await get_user(db, callback.from_user.id) or {}
     saved_dob = user_data.get("matrix_dob")
 
     if saved_dob:
@@ -101,12 +110,10 @@ async def start_matrix(callback: CallbackQuery, state: FSMContext, db: firestore
     await callback.answer()
 
 
-async def _execute_saved_dob_logic(message: Message, clean_dob: str, user_id: int, state: FSMContext, db: firestore.Client, tarot_model: Any, lang: str):
-    doc_ref = db.collection("users").document(str(user_id))
-    doc = await asyncio.to_thread(lambda: doc_ref.get())
-    user_data = doc.to_dict() or {}
+async def _execute_saved_dob_logic(message: Message, clean_dob: str, user_id: int, state: FSMContext, db: KarmaDB, tarot_model: Any, lang: str):
+    user_data = await get_user(db, user_id) or {}
     
-    last_req = user_data.get("matrix_last_own_req")
+    last_req = parse_iso_datetime(user_data.get("matrix_last_own_req"))
     if last_req and user_id not in ADMIN_IDS:
         now = datetime.datetime.now(datetime.timezone.utc)
         diff = now - last_req
@@ -114,7 +121,7 @@ async def _execute_saved_dob_logic(message: Message, clean_dob: str, user_id: in
             await message.answer(get_text(lang, "matrix_limit_own"), parse_mode="HTML")
             return
             
-    await asyncio.to_thread(lambda: doc_ref.set({"matrix_last_own_req": firestore.SERVER_TIMESTAMP}, merge=True))
+    await update_user_fields(db, user_id, matrix_last_own_req=datetime.datetime.now(datetime.timezone.utc).isoformat())
     
     data = await state.get_data()
     action_key = data.get("action_key", "matrix_base")
@@ -123,15 +130,14 @@ async def _execute_saved_dob_logic(message: Message, clean_dob: str, user_id: in
 
 
 @router.callback_query(F.data == CB_MATRIX_USE_SAVED, MatrixStates.waiting_for_dob)
-async def use_saved_dob(callback: CallbackQuery, state: FSMContext, db: firestore.Client, tarot_model: Any) -> None:
+async def use_saved_dob(callback: CallbackQuery, state: FSMContext, db: KarmaDB, tarot_model: Any) -> None:
     if not callback.from_user or not callback.message:
         return
         
     user_id = callback.from_user.id
     lang = await get_user_language(db, user_id)
     
-    doc = await asyncio.to_thread(lambda: db.collection("users").document(str(user_id)).get())
-    user_data = doc.to_dict() or {}
+    user_data = await get_user(db, user_id) or {}
     clean_dob = user_data.get("matrix_dob")
     
     if not clean_dob:
@@ -144,7 +150,7 @@ async def use_saved_dob(callback: CallbackQuery, state: FSMContext, db: firestor
 
 
 @router.message(MatrixStates.waiting_for_dob)
-async def process_dob(message: Message, state: FSMContext, db: firestore.Client, tarot_model: Any) -> None:
+async def process_dob(message: Message, state: FSMContext, db: KarmaDB, tarot_model: Any) -> None:
     if not message.from_user or not message.text:
         return
 
@@ -165,14 +171,12 @@ async def process_dob(message: Message, state: FSMContext, db: firestore.Client,
         )
         return
 
-    doc_ref = db.collection("users").document(str(user_id))
-    doc = await asyncio.to_thread(lambda: doc_ref.get())
-    user_data = doc.to_dict() or {}
+    user_data = await get_user(db, user_id) or {}
     saved_dob = user_data.get("matrix_dob")
 
     if not saved_dob:
         # First time ever saving dob! It's free.
-        await asyncio.to_thread(lambda: doc_ref.set({"matrix_dob": clean_dob}, merge=True))
+        await update_user_fields(db, user_id, matrix_dob=clean_dob)
         await _execute_saved_dob_logic(message, clean_dob, user_id, state, db, tarot_model, lang)
         return
     elif clean_dob == saved_dob:
@@ -192,14 +196,14 @@ async def process_dob(message: Message, state: FSMContext, db: firestore.Client,
             return
             
         # Consume slot
-        await asyncio.to_thread(lambda: doc_ref.set({"matrix_free_slots": matrix_free_slots - 1}, merge=True))
+        await increment_matrix_free_slots(db, user_id, -1)
         
         data = await state.get_data()
         action_key = data.get("action_key", "matrix_base")
         await _process_matrix_generation(message, clean_dob, user_id, state, db, tarot_model, lang, action_key)
 
 
-async def _process_matrix_generation(message: Message, clean_dob: str, user_id: int, state: FSMContext, db: firestore.Client, tarot_model: Any, lang: str, action_key: str):
+async def _process_matrix_generation(message: Message, clean_dob: str, user_id: int, state: FSMContext, db: KarmaDB, tarot_model: Any, lang: str, action_key: str):
     data = await state.get_data()
     date_prompt_id = data.get("matrix_date_prompt_id")
     if date_prompt_id:
@@ -299,7 +303,7 @@ async def _process_matrix_generation(message: Message, clean_dob: str, user_id: 
         await state.set_state(None)
 
 
-async def execute_matrix_upsell(user_id: int, message: Message, channel: str, dob: str, matrix: dict, db: firestore.Client, tarot_model: Any, lang: str, matrix_message_id: int | None = None, opened_channels: set[str] | None = None):
+async def execute_matrix_upsell(user_id: int, message: Message, channel: str, dob: str, matrix: dict, db: KarmaDB, tarot_model: Any, lang: str, matrix_message_id: int | None = None, opened_channels: set[str] | None = None):
     """
     Виконує безпосередню генерацію Upsell розбору (фінанси або стосунки).
     Викликається з handlers/matrix.py або з handlers/payment.py
@@ -373,7 +377,7 @@ async def execute_matrix_upsell(user_id: int, message: Message, channel: str, do
 
 
 @router.callback_query(F.data.in_([CB_MATRIX_FINANCE, CB_MATRIX_LOVE]) | F.data.startswith(CB_MATRIX_FINANCE + ":") | F.data.startswith(CB_MATRIX_LOVE + ":"))
-async def handle_matrix_upsell(callback: CallbackQuery, state: FSMContext, db: firestore.Client, tarot_model: Any) -> None:
+async def handle_matrix_upsell(callback: CallbackQuery, state: FSMContext, db: KarmaDB, tarot_model: Any) -> None:
     if not callback.from_user or not callback.message:
         return
         
@@ -440,7 +444,7 @@ async def handle_matrix_upsell(callback: CallbackQuery, state: FSMContext, db: f
 
 
 @router.callback_query((F.data == CB_MATRIX_CLOSE) | F.data.startswith(CB_MATRIX_CLOSE + ":"))
-async def matrix_close_handler(callback: CallbackQuery, db: firestore.Client, state: FSMContext) -> None:
+async def matrix_close_handler(callback: CallbackQuery, db: KarmaDB, state: FSMContext) -> None:
     if not callback.from_user or not callback.message:
         return
 
@@ -476,7 +480,7 @@ async def matrix_close_handler(callback: CallbackQuery, db: firestore.Client, st
 
 
 @router.callback_query(F.data == CB_MATRIX_BUY_SLOT)
-async def handle_matrix_buy_slot(callback: CallbackQuery, db: firestore.Client) -> None:
+async def handle_matrix_buy_slot(callback: CallbackQuery, db: KarmaDB) -> None:
     if not callback.from_user or not callback.message:
         return
         
