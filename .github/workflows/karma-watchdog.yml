@@ -1,7 +1,5 @@
 name: Karma watchdog
 on:
-  schedule:
-    - cron: '12,42 * * * *'
   workflow_dispatch:
 
 permissions:
