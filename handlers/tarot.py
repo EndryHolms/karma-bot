@@ -1,14 +1,9 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
-import tempfile
 from datetime import datetime
-from typing import Any
-
-import google.generativeai as genai
-from google.generativeai.types import HarmCategory, HarmBlockThreshold
+from typing import Any, Awaitable, Callable
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -33,7 +28,7 @@ from db import (
 from handlers.payment import send_stars_invoice
 from keyboards import CB_CAREER, CB_DAILY, CB_RELATIONSHIP, CB_READING_CANCEL, back_to_menu_kb, main_menu_kb
 from lexicon import get_text
-from gemini_runtime import GEMINI_TIMEOUT_SECONDS, generate_content, sanitize_telegram_html
+from gemini_runtime import make_audio_part, make_telegram_stream_updater, stream_content
 from utils.navigation import send_next_screen
 from utils.brand_images import brand_photo
 
@@ -44,13 +39,6 @@ CAREER_PRICE = 100
 
 _admin_env = os.getenv("ADMIN_IDS", "469764985")
 ADMIN_IDS = [int(x.strip()) for x in _admin_env.split(",") if x.strip().isdigit()]
-
-SAFETY_SETTINGS = {
-    HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
-    HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_NONE,
-    HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
-    HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_NONE,
-}
 
 _REFERRAL_BONUS_NOTICE = {
     "uk": "🎁 <b>Бонус за друга!</b> Твій друг відкрив свою першу Карту Дня, тож ти отримав <b>{bonus} ⭐</b>.",
@@ -108,38 +96,32 @@ def _tarot_format_prompt(lang: str, target_language: str) -> str:
     )
 
 
-async def _gemini_generate_text(model: Any, prompt: str) -> str:
+async def _gemini_generate_text(
+    model: Any,
+    prompt: str,
+    *,
+    on_update: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
     try:
-        resp = await generate_content(model, prompt, safety_settings=SAFETY_SETTINGS)
-        if not resp or not hasattr(resp, "candidates") or not resp.candidates:
-            return ""
-        return sanitize_telegram_html(resp.text)
+        return await stream_content(model, prompt, on_update=on_update)
     except Exception as e:
-        print(f"GenAI Text Error: {e}")
+        logging.warning("GenAI Text Error: %s", e)
         return ""
 
 
-async def _gemini_generate_with_audio(model: Any, prompt: str, audio_bytes: bytes) -> str:
-    fd, path = tempfile.mkstemp(suffix=".ogg")
-    os.close(fd)
+async def _gemini_generate_with_audio(
+    model: Any,
+    prompt: str,
+    audio_bytes: bytes,
+    *,
+    on_update: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
     try:
-        with open(path, "wb") as f:
-            f.write(audio_bytes)
-        uploaded = await asyncio.wait_for(
-            asyncio.to_thread(genai.upload_file, path),
-            timeout=GEMINI_TIMEOUT_SECONDS + 5,
-        )
-        resp = await generate_content(model, [prompt, uploaded], safety_settings=SAFETY_SETTINGS)
-        return sanitize_telegram_html(resp.text) if resp else ""
+        audio_part = make_audio_part(audio_bytes, mime_type="audio/ogg")
+        return await stream_content(model, [prompt, audio_part], on_update=on_update)
     except Exception as e:
-        print(f"GenAI Audio Error: {e}")
+        logging.warning("GenAI Audio Error: %s", e)
         return ""
-    finally:
-        try:
-
-            os.remove(path)
-        except OSError:
-            pass
 
 async def _send_long(message: Message, text: str, reply_markup: Any = None, lang: str = "uk") -> None:
     limit = 4000
@@ -252,17 +234,15 @@ async def daily_card(callback: CallbackQuery, db: KarmaDB, tarot_model: Any) -> 
         + _tarot_format_prompt(lang, target_language)
     )
 
-    ai_task = asyncio.create_task(_gemini_generate_text(tarot_model, prompt))
-
     msg = await callback.message.answer(get_text(lang, "loading_daily_1"), parse_mode="HTML")
-    await asyncio.sleep(1.5)
-    await msg.edit_text(get_text(lang, "loading_daily_2"), parse_mode="HTML")
-    await asyncio.sleep(1.5)
-    await msg.edit_text(get_text(lang, "loading_daily_3"), parse_mode="HTML")
 
     referral_bonus_granted_to = None
     try:
-        text = await ai_task
+        text = await _gemini_generate_text(
+            tarot_model,
+            prompt,
+            on_update=make_telegram_stream_updater(msg),
+        )
         if text:
             await complete_daily_card_slot(db, callback.from_user.id, today_str)
             if not is_admin:
@@ -351,6 +331,7 @@ async def reading_context_message(message: Message, state: FSMContext, db: Karma
     format_prompt = _tarot_format_prompt(lang, target_language)
 
     text = ""
+    updater = make_telegram_stream_updater(msg)
     try:
         if message.voice:
             file_info = await bot.get_file(message.voice.file_id)
@@ -359,14 +340,14 @@ async def reading_context_message(message: Message, state: FSMContext, db: Karma
                 f"The user sent voice context about {topic}. Create a tarot reading. "
                 + format_prompt
             )
-            text = await _gemini_generate_with_audio(tarot_model, prompt, audio_bytes)
+            text = await _gemini_generate_with_audio(tarot_model, prompt, audio_bytes, on_update=updater)
         else:
             user_text = message.text or ""
             prompt = (
                 f"The user context about {topic} is: {user_text}. Create a tarot reading. "
                 + format_prompt
             )
-            text = await _gemini_generate_text(tarot_model, prompt)
+            text = await _gemini_generate_text(tarot_model, prompt, on_update=updater)
     except Exception as e:
         print(f"Reading Context Error: {e}")
 

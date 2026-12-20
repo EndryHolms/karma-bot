@@ -6,14 +6,12 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-import google.generativeai as genai
 from aiohttp import web
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from google.generativeai.types import HarmBlockThreshold, HarmCategory
 import pytz
 
 from config import load_settings
@@ -26,7 +24,13 @@ from handlers.tarot import router as tarot_router
 from handlers.matrix import router as matrix_router
 from middleware import ChatLoggingMiddleware, ThrottlingMiddleware
 from utils.menu_lifecycle import MainMenuLifecycleMiddleware
-from gemini_runtime import memory_maintenance, register_fallback_model
+from gemini_runtime import (
+    GeminiModel,
+    create_genai_client,
+    default_safety_settings,
+    memory_maintenance,
+    register_fallback_model,
+)
 from notifications import (
     prepare_daily_horoscope,
     send_daily_horoscope,
@@ -34,12 +38,7 @@ from notifications import (
 )
 from prompts import KARMA_SYSTEM_PROMPT, UNIVERSE_ADVICE_SYSTEM_PROMPT
 
-SAFETY_SETTINGS = {
-    HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
-    HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_NONE,
-    HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
-    HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_NONE,
-}
+SAFETY_SETTINGS = default_safety_settings()
 
 
 async def health_check(request: web.Request) -> web.Response:
@@ -70,24 +69,30 @@ async def main() -> None:
     settings = load_settings()
     db = await init_db(settings.db_path)
 
-    genai.configure(api_key=settings.gemini_api_key)
+    genai_client = create_genai_client(settings.gemini_api_key)
 
     model_name = settings.primary_model_name
 
-    tarot_model = genai.GenerativeModel(
+    tarot_model = GeminiModel(
+        client=genai_client,
         model_name=model_name,
         system_instruction=KARMA_SYSTEM_PROMPT,
+        safety_settings=SAFETY_SETTINGS,
     )
     fallback_model = None
     advice_fallback_model = None
     if settings.fallback_model_name and settings.fallback_model_name != model_name:
-        fallback_model = genai.GenerativeModel(
+        fallback_model = GeminiModel(
+            client=genai_client,
             model_name=settings.fallback_model_name,
             system_instruction=KARMA_SYSTEM_PROMPT,
+            safety_settings=SAFETY_SETTINGS,
         )
-        advice_fallback_model = genai.GenerativeModel(
+        advice_fallback_model = GeminiModel(
+            client=genai_client,
             model_name=settings.fallback_model_name,
             system_instruction=UNIVERSE_ADVICE_SYSTEM_PROMPT,
+            safety_settings=SAFETY_SETTINGS,
         )
     logging.info(
         "Gemini models configured primary=%s fallback=%s",
@@ -95,10 +100,11 @@ async def main() -> None:
         settings.fallback_model_name or "<none>",
     )
 
-
-    advice_model = genai.GenerativeModel(
+    advice_model = GeminiModel(
+        client=genai_client,
         model_name=model_name,
         system_instruction=UNIVERSE_ADVICE_SYSTEM_PROMPT,
+        safety_settings=SAFETY_SETTINGS,
     )
     register_fallback_model(tarot_model, fallback_model)
     register_fallback_model(advice_model, advice_fallback_model)

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
+import logging
 import os
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
-from google.generativeai.types import HarmCategory, HarmBlockThreshold
 
 from db import (
     KarmaDB,
@@ -23,7 +23,7 @@ from db import (
 from handlers.payment import send_stars_invoice
 from keyboards import CB_ADVICE, back_to_menu_kb, main_menu_kb
 from lexicon import get_text
-from gemini_runtime import generate_content, sanitize_telegram_html
+from gemini_runtime import make_telegram_stream_updater, stream_content
 from utils.navigation import send_next_screen
 from utils.brand_images import brand_photo
 
@@ -33,13 +33,6 @@ ADVICE_PRICE = 25
 
 _admin_env = os.getenv("ADMIN_IDS", "469764985")
 ADMIN_IDS = [int(x.strip()) for x in _admin_env.split(",") if x.strip().isdigit()]
-
-SAFETY_SETTINGS = {
-    HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
-    HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_NONE,
-    HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
-    HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_NONE,
-}
 
 ADVICE_HEADING_GUIDE = {
     "uk": {
@@ -84,14 +77,16 @@ def _advice_format_prompt(lang: str, target_language: str) -> str:
     )
 
 
-async def _gemini_text(model: Any, prompt: str) -> str:
+async def _gemini_text(
+    model: Any,
+    prompt: str,
+    *,
+    on_update: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
     try:
-        resp = await generate_content(model, prompt, safety_settings=SAFETY_SETTINGS)
-        if not resp or not hasattr(resp, "candidates") or not resp.candidates:
-            return ""
-        return sanitize_telegram_html(resp.text)
+        return await stream_content(model, prompt, on_update=on_update)
     except Exception as e:
-        print(f"Advice Gen Error: {e}")
+        logging.warning("Advice Gen Error: %s", e)
         return ""
 
 
@@ -170,7 +165,7 @@ async def advice_process(message: Message, state: FSMContext, advice_model: Any,
         + format_prompt
     )
 
-    text = await _gemini_text(advice_model, prompt)
+    text = await _gemini_text(advice_model, prompt, on_update=make_telegram_stream_updater(msg))
 
     await msg.delete()
 
