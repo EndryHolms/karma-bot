@@ -28,7 +28,7 @@ from db import (
 from handlers.payment import send_stars_invoice
 from keyboards import CB_CAREER, CB_DAILY, CB_RELATIONSHIP, CB_READING_CANCEL, back_to_menu_kb, main_menu_kb
 from lexicon import get_text
-from gemini_runtime import make_audio_part, make_telegram_stream_updater, stream_content
+from gemini_runtime import make_audio_part, stream_content
 from utils.navigation import send_next_screen
 from utils.brand_images import brand_photo
 
@@ -238,11 +238,7 @@ async def daily_card(callback: CallbackQuery, db: KarmaDB, tarot_model: Any) -> 
 
     referral_bonus_granted_to = None
     try:
-        text = await _gemini_generate_text(
-            tarot_model,
-            prompt,
-            on_update=make_telegram_stream_updater(msg),
-        )
+        text = await _gemini_generate_text(tarot_model, prompt)
         if text:
             await complete_daily_card_slot(db, callback.from_user.id, today_str)
             if not is_admin:
@@ -331,7 +327,6 @@ async def reading_context_message(message: Message, state: FSMContext, db: Karma
     format_prompt = _tarot_format_prompt(lang, target_language)
 
     text = ""
-    updater = make_telegram_stream_updater(msg)
     try:
         if message.voice:
             file_info = await bot.get_file(message.voice.file_id)
@@ -340,14 +335,14 @@ async def reading_context_message(message: Message, state: FSMContext, db: Karma
                 f"The user sent voice context about {topic}. Create a tarot reading. "
                 + format_prompt
             )
-            text = await _gemini_generate_with_audio(tarot_model, prompt, audio_bytes, on_update=updater)
+            text = await _gemini_generate_with_audio(tarot_model, prompt, audio_bytes)
         else:
             user_text = message.text or ""
             prompt = (
                 f"The user context about {topic} is: {user_text}. Create a tarot reading. "
                 + format_prompt
             )
-            text = await _gemini_generate_text(tarot_model, prompt, on_update=updater)
+            text = await _gemini_generate_text(tarot_model, prompt)
     except Exception as e:
         print(f"Reading Context Error: {e}")
 

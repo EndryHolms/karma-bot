@@ -23,7 +23,7 @@ from db import (
 from handlers.payment import send_stars_invoice
 from keyboards import CB_ADVICE, back_to_menu_kb, main_menu_kb
 from lexicon import get_text
-from gemini_runtime import make_telegram_stream_updater, stream_content
+from gemini_runtime import stream_content
 from utils.navigation import send_next_screen
 from utils.brand_images import brand_photo
 
@@ -165,7 +165,7 @@ async def advice_process(message: Message, state: FSMContext, advice_model: Any,
         + format_prompt
     )
 
-    text = await _gemini_text(advice_model, prompt, on_update=make_telegram_stream_updater(msg))
+    text = await _gemini_text(advice_model, prompt)
 
     await msg.delete()
 

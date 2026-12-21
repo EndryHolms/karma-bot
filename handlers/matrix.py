@@ -30,7 +30,7 @@ from utils.matrix_math import calculate_matrix
 from utils.matrix_image import generate_matrix_image
 from utils.navigation import send_next_screen
 from utils.matrix_context import parse_matrix_context, opened_matrix_channels
-from gemini_runtime import make_telegram_stream_updater, stream_content
+from gemini_runtime import stream_content
 
 router = Router()
 
@@ -246,11 +246,7 @@ async def _process_matrix_generation(message: Message, clean_dob: str, user_id: 
             "Використовуй лише Telegram HTML: <b>, <i>; без Markdown."
         )
 
-        reply_text = await stream_content(
-            tarot_model,
-            prompt,
-            on_update=make_telegram_stream_updater(processing_msg),
-        )
+        reply_text = await stream_content(tarot_model, prompt)
 
         if not reply_text:
             raise ValueError("Empty response from AI")
@@ -355,11 +351,7 @@ async def execute_matrix_upsell(user_id: int, message: Message, channel: str, do
             "Використовуй лише Telegram HTML: <b>, <i>; без Markdown."
         )
 
-        reply_text = await stream_content(
-            tarot_model,
-            prompt,
-            on_update=make_telegram_stream_updater(processing_msg),
-        )
+        reply_text = await stream_content(tarot_model, prompt)
 
         if not reply_text:
             raise ValueError("Empty response from AI")
