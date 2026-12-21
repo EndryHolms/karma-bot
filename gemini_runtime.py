@@ -52,7 +52,10 @@ def default_safety_settings() -> list[types.SafetySetting]:
 
 
 def create_genai_client(api_key: str) -> genai.Client:
-    return genai.Client(api_key=api_key)
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(api_version="v1beta"),
+    )
 
 
 def make_audio_part(audio_bytes: bytes, mime_type: str = "audio/ogg") -> types.Part:
